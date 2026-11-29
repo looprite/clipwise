@@ -12,7 +12,7 @@ Every step ends with a check. Don't start the next step until the check reads as
 
 You need:
 
-- accounts with Fly.io, Neon, Google Cloud, Anthropic, Voyage AI, and the DNS provider for your domain (Looprite uses Cloudflare);
+- accounts with Fly.io, Neon, Google Cloud, Voyage AI, and the DNS provider for your domain (Looprite uses Cloudflare);
 - a password manager;
 - on your Mac: `git`, `flyctl` (`fly`), `neonctl`, `psql`, `jq`, `python3`, and Node 22;
 - a copy of this repository.
@@ -64,8 +64,7 @@ From here on, every `fly` command names `-a <app>`. Never run one without it.
 Each instance has its own keys. Never reuse another instance's.
 
 1. **Voyage AI.** In the Voyage dashboard, first check that data use reads **Opted Out**. Then create an API key named `clipwise-<team>` and save it in your password manager.
-2. **Anthropic.** In the Anthropic console, create an API key named `clipwise-<team>`. Note its expiry date, and save it in your password manager.
-3. **The call-text key (`CALL_TEXT_KEY`).** It encrypts every call's text on the server. Losing it loses all of the team's call text, so the password-manager copy is its only backup. Make it like this. The key goes straight to the clipboard and is never shown:
+2. **The call-text key (`CALL_TEXT_KEY`).** It encrypts every call's text on the server. Losing it loses all of the team's call text, so the password-manager copy is its only backup. Make it like this. The key goes straight to the clipboard and is never shown:
 
    ```zsh
    K0=$(openssl rand -base64 32)
@@ -83,7 +82,7 @@ Each instance has its own keys. Never reuse another instance's.
 
 `BETTER_AUTH_SECRET` is made in section 9 and `CALENDAR_TOKEN_ENCRYPTION_KEY` in section 11, each new for this instance.
 
-[CHECK: whether each team gets its own Anthropic and Voyage keys, and who pays for them. Jon decides.]
+[CHECK: whether each team gets its own Voyage key, and who pays for it. Jon decides.]
 
 ## 5. The team's Fly config file
 
@@ -277,7 +276,6 @@ printf %s "$CAL" | base64 -d | wc -c        # expect 32
 unset C0
 
 read -s "BETTER_AUTH_SECRET?BETTER_AUTH_SECRET (the same as section 9): "; echo
-read -s "ANT?ANTHROPIC_API_KEY: "; echo
 read -s "VOY?VOYAGE_API_KEY: "; echo
 read -s "GCS?GOOGLE_CLIENT_SECRET: "; echo
 read -s "CTK?CALL_TEXT_KEY: "; echo
@@ -290,33 +288,32 @@ DBU="postgresql://clipwise_server:${PWE}@${H}/neondb?sslmode=verify-full"
 unset PW PWE
 
 # Checks before anything goes to Fly
-for v in DBU BETTER_AUTH_SECRET CTK ANT VOY GCI GCS CAL; do printf '%s length %s\n' $v ${#${(P)v}}; done   # each non-zero
+for v in DBU BETTER_AUTH_SECRET CTK VOY GCI GCS CAL; do printf '%s length %s\n' $v ${#${(P)v}}; done   # each non-zero
 printf %s "$CTK" | base64 -d | shasum -a 256 | cut -c1-8     # expect <key id>
 printf %s "$BETTER_AUTH_SECRET" | wc -c                       # expect 44
 print -r -- "$DBU" | sed -E 's#//([^:]*):[^@]*@#//\1:***@#'   # expect postgresql://clipwise_server:***@<direct host>/neondb?sslmode=verify-full
 PGSSLROOTCERT=system psql "$DBU" -X -A -t -c 'select current_user'   # expect clipwise_server
 ```
 
-If any check isn't as expected, stop here. Otherwise stage the nine secrets:
+If any check isn't as expected, stop here. Otherwise stage the eight secrets:
 
 ```zsh
 {
   printf 'DATABASE_URL=%s\n' "$DBU"
   printf 'BETTER_AUTH_SECRET=%s\n' "$BETTER_AUTH_SECRET"
   printf 'CALL_TEXT_KEY=%s\n' "$CTK"
-  printf 'ANTHROPIC_API_KEY=%s\n' "$ANT"
   printf 'VOYAGE_API_KEY=%s\n' "$VOY"
   printf 'GOOGLE_CLIENT_ID=%s\n' "$GCI"
   printf 'GOOGLE_CLIENT_SECRET=%s\n' "$GCS"
   printf 'GOOGLE_OAUTH_REDIRECT_URI=%s\n' 'https://<subdomain>.clipwiseapp.com/oauth/google/callback'
   printf 'CALENDAR_TOKEN_ENCRYPTION_KEY=%s\n' "$CAL"
 } | fly secrets import --stage -a <app>; echo "exit=${pipestatus[*]}"     # expect exit=0 0
-unset DBU BETTER_AUTH_SECRET CTK ANT VOY GCI GCS CAL H
+unset DBU BETTER_AUTH_SECRET CTK VOY GCI GCS CAL H
 ```
 
 The Google client id and secret come from section 15. You can stage those two after section 15 instead, using the same `printf … | fly secrets import --stage` form.
 
-**Check:** `fly secrets list -a <app>` shows these nine names, each `Staged`: `ANTHROPIC_API_KEY BETTER_AUTH_SECRET CALENDAR_TOKEN_ENCRYPTION_KEY CALL_TEXT_KEY DATABASE_URL GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_OAUTH_REDIRECT_URI VOYAGE_API_KEY`. Compare the digest column with every other instance's `fly secrets list`. None may match, except `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on instances that share Looprite's Google client (section 15). Parse on the `│` separator, because the staged list adds `* ` and a STATUS column.
+**Check:** `fly secrets list -a <app>` shows these eight names, each `Staged`: `BETTER_AUTH_SECRET CALENDAR_TOKEN_ENCRYPTION_KEY CALL_TEXT_KEY DATABASE_URL GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_OAUTH_REDIRECT_URI VOYAGE_API_KEY`. Compare the digest column with every other instance's `fly secrets list`. None may match, except `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on instances that share Looprite's Google client (section 15). Parse on the `│` separator, because the staged list adds `* ` and a STATUS column.
 
 ## 12. Deploy
 

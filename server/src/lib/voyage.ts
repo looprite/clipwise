@@ -7,8 +7,9 @@
 // it wrong produces a valid-looking vector that retrieves plausible-but-
 // worse results, with no error and no visible symptom.
 //
-// The template joining title and summary is a moment-specific concern and
-// lives in the extraction/backfill code, not here.
+// Callers: transcript windows (jobs/embed-lines.ts, "document") and the two
+// searches ("query"). No moment is embedded any more (SAA-370 step 3); the
+// stored moment vectors were made with title + "\n\n" + summary.
 
 const VOYAGE_ENDPOINT = "https://api.voyageai.com/v1/embeddings";
 const DEFAULT_MODEL = "voyage-4";
@@ -28,6 +29,10 @@ const CHARS_PER_TOKEN = 4;
 const CHAR_BUDGET_PER_REQ = Math.floor(VOYAGE_MAX_TOKENS_PER_REQ * CHARS_PER_TOKEN * 0.85);
 
 export type VoyageInputType = "document" | "query";
+
+// What turns texts into vectors. The real one is Voyage (embed, below); the
+// checks pass a stub.
+export type Embedder = (texts: string[], inputType: VoyageInputType, signal?: AbortSignal) => Promise<number[][]>;
 
 // A Voyage request that failed: the HTTP status, or 0 when no reply came (the
 // network). The status only, never the body, which can quote the input.
@@ -121,22 +126,4 @@ function* chunkForVoyage(texts: string[]): Generator<string[]> {
     batchChars += t.length;
   }
   if (batch.length > 0) yield batch;
-}
-
-// Text that gets embedded for a moment. Fixed template per AD #13 — any
-// change to it invalidates every existing vector as thoroughly as
-// changing the model does, and must be paired with a re-embed sweep and
-// an entry in Architecture Decisions.
-//
-// Returns null when both title and summary are absent — embedding "\n\n"
-// produces a meaningless vector, and leaving the row unembedded surfaces
-// the situation in the sweep's counts rather than papering it over.
-export function momentEmbedText(
-  title: string | null | undefined,
-  summary: string | null | undefined,
-): string | null {
-  const t = (title ?? "").trim();
-  const s = (summary ?? "").trim();
-  if (!t && !s) return null;
-  return `${title ?? ""}\n\n${summary ?? ""}`;
 }

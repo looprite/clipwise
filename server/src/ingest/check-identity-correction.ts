@@ -1,13 +1,13 @@
 // Check for correcting a saved identity answer (SAA-258): POST /captures with an
 // identity answer carrying `corrects`. Real route and real database; the
 // request's sign-in is a middleware that sets the access context the
-// capture-token guard would, and the model is extract/stub-model.ts. Names are
-// made up.
+// capture-token guard would. Names are made up.
 //
 //   m   the plan's case: a one-guest call answered "Wiliam Example", corrected
 //       to "William Example" and to personal. Attendees, `them` and scope are
-//       replaced, one re_extract is queued, and the attendee search finds the
-//       call by the new name and not the old (it found it by the old before)
+//       replaced, no re_extract is queued (extraction is off, SAA-370 step 3),
+//       and the attendee search finds the call by the new name and not the old
+//       (it found it by the old before)
 //   r   the same correction sent again (a lost reply): 200, applied once, no 409
 //   u   control: a correction that changes nothing queues no re_extract
 //   s   control: a correction of an answer the recording no longer holds gets
@@ -58,8 +58,6 @@ import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { pool } from "../db/index.js";
 import { dropAccount, endPool, makeAccount, makeRecording, refuseUnlessScratch, type Fixture } from "../extract/fixtures-for-checks.js";
-import { runExtraction } from "../extract/extract.js";
-import { makeStubModel } from "../extract/stub-model.js";
 import { errorHandler } from "../lib/http.js";
 import { capturesPost } from "../routes/captures.js";
 import { searchMoments } from "../services/search-moments.js";
@@ -122,7 +120,6 @@ const answer = (answeredAt: string, guests: Guest[], scope: "work" | "personal",
 
 async function main(): Promise<void> {
   await refuseUnlessScratch("check-identity-correction");
-  process.env.ANTHROPIC_API_KEY = "stub-key";
   const fx = await makeAccount("check-identity-correction");
   const ctx = { accountId: fx.accountId, memberId: fx.memberId, role: "member", authUserId: "check", email: "check@clipwise.test", scope: ["clipwise:capture"] };
   const app = express();
@@ -169,11 +166,6 @@ async function main(): Promise<void> {
     const result = (await searchMoments(ctx as Parameters<typeof searchMoments>[0], { index: true, attendee, scope: "all" })) as { recordings?: Array<{ id: string }> };
     return (result.recordings ?? []).some((r) => r.id === rec);
   };
-  // A complete first extraction, so a late change re-extracts (jobs/enqueue.ts).
-  const extractOnce = async (rec: string, segments: number): Promise<void> => {
-    const stub = makeStubModel({ segmentCount: segments, phrase: "check-identity-correction" });
-    await runExtraction(rec, { client: stub.client });
-  };
 
   try {
     // m. the plan's case.
@@ -183,7 +175,6 @@ async function main(): Promise<void> {
     const rm0 = await post(pm);
     const recm = String(rm0.json.recordingId);
     check("m: the first send stores the call (201)", rm0.status === 201, `${rm0.status} ${JSON.stringify(rm0.json)}`);
-    await extractOnce(recm, ONE_TO_ONE.length);
     check("m: control: before the correction, the search finds the call by the old name", await findsByAttendee(recm, "Wiliam Example"));
     const rm = await post({ ...pm, identity: answer(B, ["William Example"], "personal", A) });
     const attendeesM = (await pool.query(`select name, is_host from attendees where recording_id = $1 order by is_host desc, name`, [recm])).rows;
@@ -196,7 +187,7 @@ async function main(): Promise<void> {
     );
     check("m: `them` is William Example and `me` the host", (await speaker(recm, "them")) === "William Example" && (await speaker(recm, "me")) === "Check Host");
     check("m: scope is overwritten to personal", scopeM === "personal", String(scopeM));
-    check("m: one re_extract is queued", (await reextracts(recm)) === 1, String(await reextracts(recm)));
+    check("m: no re_extract is queued", (await reextracts(recm)) === 0, String(await reextracts(recm)));
     check("m: the search finds the call by William Example", await findsByAttendee(recm, "William Example"));
     check("m: and not by Wiliam Example", !(await findsByAttendee(recm, "Wiliam Example")));
 
@@ -211,7 +202,7 @@ async function main(): Promise<void> {
     const C = "2026-10-25T10:05:00.000Z";
     const ru = await post({ ...pm, identity: answer(C, ["William Example"], "personal", B) });
     check("u: an unchanged correction is applied (200, identityApplied)", ru.status === 200 && ru.json.identityApplied === true, `${ru.status} ${JSON.stringify(ru.json)}`);
-    check("u: control: it queues no re_extract (m queued one when the name changed)", (await reextracts(recm)) === 0, String(await reextracts(recm)));
+    check("u: it queues no re_extract either", (await reextracts(recm)) === 0, String(await reextracts(recm)));
     check("u: while its guest row carries a person (SAA-260 step 2)", !!(await guestPerson(recm, "William Example")));
 
     // s. control: a correction of an answer the recording no longer holds.

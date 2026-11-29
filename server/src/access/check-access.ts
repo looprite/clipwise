@@ -53,8 +53,6 @@ import { ensureRecorderClient, RECORDER_CLIENT_ID, RECORDER_REDIRECT_URI } from 
 import { CAPTURE_SCOPE, MCP_SCOPES } from "../auth/scopes.js";
 import { verifyAccessToken } from "../auth/tokens.js";
 import { db, pool, schema } from "../db/index.js";
-import { runExtraction } from "../extract/extract.js";
-import { makeStubEmbedder, makeStubModel } from "../extract/stub-model.js";
 import { applyCalendarMatch } from "../ingest/calendar-match.js";
 import { encrypt } from "../lib/crypto.js";
 import { resolveCalendarConnection } from "../pipeline/match-calendar.js";
@@ -496,9 +494,22 @@ async function main(): Promise<void> {
     const capC = await recFlow(C);
     const capToken = (who: Who): string => (who === A ? capA : who === B ? capB : capC).access ?? "";
 
-    // ---- writes are the owner's --------------------------------------------
+    // ---- no one adds a moment: the hand-curated POST is retired (SAA-370 step 3) ----
+    // With POST / gone from momentsRouter, the request falls through to the
+    // /accounts mount, whose guard (requireMember, app.ts) refuses a capture token:
+    // 401, before any handler. The route's own 404 is x8 in check-extraction-off,
+    // which mounts momentsRouter alone.
     const addMoment = (who: Who, key: string) => http("POST", `/accounts/${acc}/moments`, { token: capToken(who), json: { recordingId: rec[key].id, kind: "observation", title: `${WORD} added`, startSec: 0, endSec: 1 } });
-    record((await addMoment(B, "a2")).status === 404 && (await addMoment(A, "a2")).status === 201, "moments: only the owner can add one");
+    const momentCount = async () => Number((await pool.query<{ n: string }>(`select count(*)::text n from moments where account_id = $1`, [acc])).rows[0].n);
+    const momentsBefore = await momentCount();
+    const byOther = await addMoment(B, "a2");
+    const byOwner = await addMoment(A, "a2");
+    const momentsAfter = await momentCount();
+    record(
+      byOther.status === 401 && byOwner.status === 401 && momentsAfter === momentsBefore,
+      "moments: no one can add one any more, the owner included (401 from the /accounts guard), and no row is written",
+      `other ${byOther.status}, owner ${byOwner.status}, moments ${momentsBefore}→${momentsAfter}`,
+    );
 
     // ---- a malformed id is "not found", not a server error ------------------
     // Postgres rejects a non-UUID compared with a uuid column (22P02), which used
@@ -836,7 +847,8 @@ async function main(): Promise<void> {
     const speakerNames = async (rid: string) =>
       Object.fromEntries((await pool.query(`select label, display_name from speakers where recording_id = $1`, [rid])).rows.map((r) => [r.label, r.display_name]));
     const reextracts = async (rid: string) => (await pool.query(`select count(*)::int as n from jobs where recording_id = $1 and kind = 're_extract'`, [rid])).rows[0].n as number;
-    // As if the worker had finished the first extraction: a late name then needs a re-extract.
+    // As if a first extraction had finished before SAA-370 step 3: the case where
+    // a late name used to queue a re-extract. Since step 3 nothing is queued.
     const markExtracted = async (rid: string) => {
       await pool.query(`update jobs set state = 'done' where recording_id = $1`, [rid]);
       await pool.query(`update recordings set status = 'ready', metadata = metadata || jsonb_build_object('current_extraction_run', gen_random_uuid()::text) where id = $1`, [rid]);
@@ -854,10 +866,10 @@ async function main(): Promise<void> {
       );
     }
 
-    // 17b. Names on a repeat are applied once and queue one re-extract.
+    // 17b. Names on a repeat are applied once and queue no re-extract (SAA-370 step 3).
     // 17c. Changed names follow apply-voice-names' rules: an already-named voice is
-    //      skipped without rename (nothing written, no re-extract); a rename overwrites,
-    //      and a rename to "Not sure" clears.
+    //      skipped without rename (nothing written); a rename overwrites, and a
+    //      rename to "Not sure" clears. Neither queues a re-extract.
     {
       const p = splitPayload();
       const first = await capPost(A, p);
@@ -869,9 +881,9 @@ async function main(): Promise<void> {
       const jobsAfterLate = await reextracts(rid);
       const again = await capPost(A, { ...p, voiceNames: answer });
       record(
-        first.status === 201 && late.status === 200 && late.json?.voiceNamesApplied === true && afterLate["Voice 1"] === `Vee ${tag}` && afterLate["Voice 2"] === null && jobsAfterLate === 1 &&
-          again.status === 200 && again.json?.voiceNamesApplied === false && (await reextracts(rid)) === 1 && JSON.stringify(await speakerNames(rid)) === JSON.stringify(afterLate),
-        "captures 17b: voice names on a repeat are applied and queue one re-extract; the same answer again is not applied again and queues nothing",
+        first.status === 201 && late.status === 200 && late.json?.voiceNamesApplied === true && afterLate["Voice 1"] === `Vee ${tag}` && afterLate["Voice 2"] === null && jobsAfterLate === 0 &&
+          again.status === 200 && again.json?.voiceNamesApplied === false && (await reextracts(rid)) === 0 && JSON.stringify(await speakerNames(rid)) === JSON.stringify(afterLate),
+        "captures 17b: voice names on a repeat are applied and queue no re-extract; the same answer again is not applied again and queues nothing",
         `${first.status}/${late.status}/${again.status} applied=${late.json?.voiceNamesApplied}/${again.json?.voiceNamesApplied} jobs=${jobsAfterLate} names=${JSON.stringify(afterLate)}`,
       );
 
@@ -882,9 +894,9 @@ async function main(): Promise<void> {
       const rename = await capPost(A, { ...p, voiceNames: voiceNamesDoc("2026-10-11T11:30:00.000Z", [{ voiceIndex: 1, name: null }, { voiceIndex: 2, name: `Wes ${tag}` }], true) });
       const afterRename = await speakerNames(rid);
       record(
-        noRename.status === 200 && afterNoRename["Voice 1"] === `Vee ${tag}` && jobsAfterNoRename === 1 &&
-          rename.status === 200 && rename.json?.voiceNamesApplied === true && afterRename["Voice 1"] === null && afterRename["Voice 2"] === `Wes ${tag}` && (await reextracts(rid)) === 2,
-        "captures 17c: a different name for a named voice is skipped without rename (no re-extract); a rename clears one voice and names another, and queues a re-extract",
+        noRename.status === 200 && afterNoRename["Voice 1"] === `Vee ${tag}` && jobsAfterNoRename === 0 &&
+          rename.status === 200 && rename.json?.voiceNamesApplied === true && afterRename["Voice 1"] === null && afterRename["Voice 2"] === `Wes ${tag}` && (await reextracts(rid)) === 0,
+        "captures 17c: a different name for a named voice is skipped without rename; a rename clears one voice and names another; neither queues a re-extract",
         `noRename=${noRename.status} ${JSON.stringify(afterNoRename)} jobs=${jobsAfterNoRename}; rename=${rename.status} ${JSON.stringify(afterRename)} jobs=${await reextracts(rid)}`,
       );
     }
@@ -969,8 +981,8 @@ async function main(): Promise<void> {
       const jobs = await own("GET", "/jobs");
       record(
         transcript.status === 200 && transcript.json?.lines === 2 && String(transcript.json?.text).includes(WORD) && String(transcript.json?.suggestedFileName).endsWith("transcript.txt") &&
-          jobs.status === 200 && JSON.stringify(jobs.json?.jobs) === JSON.stringify([{ kind: "extract", state: "queued", attempts: 0 }]),
-        "captures 18c: the owner reads the transcript file (two lines, the suggested name) and the capture's jobs (kind, state, attempts)",
+          jobs.status === 200 && JSON.stringify(jobs.json?.jobs) === JSON.stringify([]),
+        "captures 18c: the owner reads the transcript file (two lines, the suggested name) and the capture's jobs (none listed: no extract job since SAA-370 step 3, and embed_lines is never listed)",
         `${transcript.status} lines=${transcript.json?.lines}; jobs ${jobs.status} ${JSON.stringify(jobs.json)}`,
       );
 
@@ -1022,9 +1034,9 @@ async function main(): Promise<void> {
     // at a table found that way, so a table added later is covered without editing
     // this. Two captures of A's get rows in each through the code that writes them:
     // POST /captures with an identity answer (transcript, speakers, segments,
-    // attendees, the extract job), extraction with the stub model and embedder
-    // (moments with an embedding), the calendar match's apply step (invitees).
-    // Nothing writes clips or shares yet, so they are inserted here. One capture is
+    // attendees, the embed_lines job), the calendar match's apply step (invitees).
+    // Nothing writes moments any more (SAA-370 step 3), nor clips, shares or
+    // windows here, so they are inserted here. One capture is
     // deleted as the recorder deletes it; the other is the control.
     {
       type Edge = { table: string; column: string; parent: string; parentColumn: string; onDelete: string; width: number };
@@ -1114,13 +1126,18 @@ async function main(): Promise<void> {
         return left;
       };
 
-      const embedder = makeStubEmbedder();
       const fillCapture = async (label: string) => {
         const p = capPayload({ identity: { identity_version: 2, answered_at: "2026-10-10T10:05:00.000Z", self: { name: `Alice ${tag}` }, guests: [{ name: `Guest ${label} ${tag}` }], scope: "work" } });
         const posted = await capPost(A, p);
         const rid = posted.json?.recordingId as string;
-        const stub = makeStubModel({ segmentCount: CAP_SEGS.length, phrase: `deletion${tag} ${label}` });
-        await runExtraction(rid, { client: stub.client, embedder });
+        // Two stored moments, both embedded, as an extraction before SAA-370 step 3
+        // left them, so the delete is shown to take moments (and their clips' links) with it.
+        const run = randomUUID();
+        await pool.query(`update recordings set metadata = metadata || jsonb_build_object('current_extraction_run', $2::text) where id = $1`, [rid, run]);
+        const vec = new Array(1024).fill(1 / 32);
+        await db.insert(schema.moments).values(
+          [0, 1].map((i) => ({ accountId: acc, recordingId: rid, kind: "decision", title: `deletion${tag} ${label} point ${i}`, summary: `deletion${tag} ${label}`, startSec: i, endSec: i + 1, embedding: vec, embeddingModel: "voyage-4", metadata: { source: "extracted", extraction_run: run } })),
+        );
         await applyCalendarMatch(db, acc, rid, p.stem, {
           event_id: `check-access-${tag}-${label}`,
           title: null,
@@ -2043,10 +2060,10 @@ async function main(): Promise<void> {
 
     // ---- the demo calls (SAA-198 step 6) ------------------------------------
     // A new member gets the two demo calls right after their membership is
-    // saved: private, theirs, titled as demos, with their moments and stored
-    // embeddings, and nothing else (no people, attendee, invitee or job row, no
-    // model call). seed.ts is imported here, so code without it fails these
-    // cases rather than the run.
+    // saved: private, theirs, titled as demos, with their transcripts and no
+    // moments (SAA-370 step 3), and nothing else (no people, attendee, invitee or
+    // job row, no model call). seed.ts is imported here, so code without it fails
+    // these cases rather than the run.
     const seedModule = await import("../demo/seed.js").catch(() => null);
     const demoTitles = [
       "Demo 1 of 2: Panfold beta planning (sample call, not a real meeting)",
@@ -2088,21 +2105,19 @@ async function main(): Promise<void> {
       "demo: a new member gets two private demo calls of their own, titled as demos, 8 days and 1 day back",
       JSON.stringify(dDemos.map((r) => ({ title: r.title, source_id: r.source_id, visibility: r.visibility, days: daysBefore(r).toFixed(3) }))),
     );
-    const demoMoments = dIds.length
-      ? (
-          await pool.query<{ recording_id: string; kind: string; title: string; dims: number; model: string | null; run_ok: boolean }>(
-            `select m.recording_id, m.kind, m.title, vector_dims(m.embedding) dims, m.embedding_model model,
-                    (m.metadata->>'extraction_run') = (r.metadata->>'current_extraction_run') run_ok
-               from moments m join recordings r on r.id = m.recording_id where m.recording_id = any($1::uuid[]) order by m.start_sec`,
-            [dIds],
-          )
-        ).rows.map((m) => ({ ...m, title: viaColumn(schema.moments.title, m.title) as string }))
-      : [];
-    const perCall = dIds.map((id) => demoMoments.filter((m) => m.recording_id === id).length);
+    const segsPerCall = await Promise.all(dIds.map((id) => countIn("segments", [id])));
+    const momentsD = await countIn("moments", dIds);
     record(
-      perCall.join("+") === "13+12" && demoMoments.every((m) => m.dims === 1024 && m.model === "voyage-4" && m.run_ok),
-      "demo: the moments are copied from demo-call.json (13 and 12), each with a 1024-dimension voyage-4 embedding and the recording's current run",
-      `moments ${perCall.join("+") || "0"}`,
+      segsPerCall.join("+") === "45+26" && momentsD === 0,
+      "demo: the transcripts are copied from demo-call.json (45 and 26 segments), and no moment is seeded (SAA-370 step 3)",
+      `segments ${segsPerCall.join("+") || "0"}, moments ${momentsD}`,
+    );
+    // Each demo call's first line, read back through its column (it is encrypted at rest).
+    const firstLines = await Promise.all(
+      dIds.map(async (id) => {
+        const [s] = await db.select({ text: schema.segments.text }).from(schema.segments).where(eq(schema.segments.recordingId, id)).orderBy(schema.segments.orderIndex).limit(1);
+        return { id, text: s?.text ?? "" };
+      }),
     );
     const peopleAfter = Number((await pool.query<{ n: string }>(`select count(*)::text n from people where account_id = $1`, [acc])).rows[0].n);
     const attendeesD = await countIn("attendees", dIds);
@@ -2116,30 +2131,19 @@ async function main(): Promise<void> {
     record(dIds.length === 2 && jobsD === 0, "demo: the demo calls start no jobs (no extract, match or embed)", `jobs ${jobsD}`);
     record(dIds.length === 2 && modelCalls === 0, "demo: seeding calls no model (no Anthropic or Voyage request): $0 per member", `model calls ${modelCalls}`);
 
-    // Every demo moment, searched for by its own title within its recording,
-    // comes back to its owner with its kind and title.
-    const missing: string[] = [];
-    for (const m of demoMoments) {
-      const r = await call(D, "search_moments", { query: m.title, recordingId: m.recording_id, scope: "all", limit: 50 });
-      let body: any = {};
-      try { body = JSON.parse(r.text); } catch {}
-      const hit = (body.moments ?? []).some((x: any) => x.title === m.title && x.kind === m.kind);
-      if (!hit) missing.push(`${m.kind}: ${m.title}`);
+    // Each demo call reads back to its owner through get_transcript, with its first line.
+    const unread: string[] = [];
+    for (const f of firstLines) {
+      const r = await call(D, "get_transcript", { recordingId: f.id });
+      if (r.isError || f.text === "" || !r.text.includes(f.text)) unread.push(f.id);
     }
-    record(
-      demoMoments.length === 25 && missing.length === 0,
-      "demo: search_moments returns each of the 25 demo moments to its owner, with its kind and title",
-      `not returned: ${JSON.stringify(missing.slice(0, 5))}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}`,
-    );
+    record(dIds.length === 2 && unread.length === 0, "demo: get_transcript reads each demo call to its owner, first line included", `not read: ${unread.length}`);
     const otherSees: string[] = [];
-    for (const id of dIds) {
-      const first = demoMoments.find((m) => m.recording_id === id);
-      const r = await call(B, "search_moments", { query: first?.title ?? "Panfold", recordingId: id, scope: "all", limit: 50 });
-      let body: any = {};
-      try { body = JSON.parse(r.text); } catch {}
-      if ((body.moments ?? []).length > 0) otherSees.push(id);
+    for (const f of firstLines) {
+      const r = await call(B, "get_transcript", { recordingId: f.id });
+      if (!r.isError || r.text.includes(f.text)) otherSees.push(f.id);
     }
-    record(dIds.length === 2 && otherSees.length === 0, "demo: another member's search returns none of them", `visible to another member: ${otherSees.length}`);
+    record(dIds.length === 2 && otherSees.length === 0, "demo: another member's get_transcript is refused for both", `readable by another member: ${otherSees.length}`);
 
     // Seeding again for the same member writes nothing.
     const again = seedModule ? await seedModule.seedDemoForNewMember({ id: D.memberId, accountId: acc }) : -1;
@@ -2185,22 +2189,38 @@ async function main(): Promise<void> {
     const dCookie = await sessionFor(D.email);
     const bCookie = await sessionFor(B.email);
     const statusBefore = await http("GET", "/demo/status", { cookie: dCookie });
+    // Control: the same search as after the trash (no recordingId), while the
+    // demo call is live.
+    const trashQuery = { query: firstLines[0]?.text ?? "Panfold", scope: "all" };
+    const beforeTrash = await call(D, "search_transcripts", trashQuery);
+    let beforeBody: any = {};
+    try { beforeBody = JSON.parse(beforeTrash.text); } catch {}
+    const beforeHits = ((beforeBody.hits ?? []) as Array<{ recordingId: string }>).filter((h) => h.recordingId === dIds[0]).length;
+    record(
+      !beforeTrash.isError && beforeHits >= 1,
+      "demo trash: control: before the trash, search_transcripts finds the first demo call's first line in that call",
+      `${beforeTrash.isError ? "refused" : `hits ${beforeHits}`} (${beforeTrash.text.slice(0, 80)})`,
+    );
     const bTrash = await http("POST", "/demo/trash", { cookie: bCookie });
     const dLiveAfterB = (await demoRows(D.memberId)).filter((r) => r.trashed_at === null).length;
     const dTrash = await http("POST", "/demo/trash", { cookie: dCookie });
     const statusAfter = await http("GET", "/demo/status", { cookie: dCookie });
-    const afterTrash = await call(D, "search_moments", { query: demoMoments[0]?.title ?? "Panfold", recordingId: dIds[0] ?? randomUUID(), scope: "all", limit: 50 });
+    // Search after the trash: the same words, across every call (a trashed
+    // recordingId is refused as recording_not_found, services/search-transcripts.ts),
+    // and no hit may be in either demo call.
+    const afterTrash = await call(D, "search_transcripts", trashQuery);
     let afterBody: any = {};
     try { afterBody = JSON.parse(afterTrash.text); } catch {}
+    const afterDemoHits = ((afterBody.hits ?? []) as Array<{ recordingId: string }>).filter((h) => dIds.includes(h.recordingId)).length;
     record(
       statusBefore.status === 200 && statusBefore.json?.live === 2 && bTrash.status === 200 && dLiveAfterB === 2,
       "demo trash: another member's trash leaves this member's demo calls live",
       `status ${statusBefore.status} live ${statusBefore.json?.live}; other's trash ${bTrash.status} ${JSON.stringify(bTrash.json)}; still live ${dLiveAfterB}`,
     );
     record(
-      dTrash.status === 200 && dTrash.json?.trashed === 2 && statusAfter.json?.live === 0 && (afterBody.moments ?? []).length === 0,
+      dTrash.status === 200 && dTrash.json?.trashed === 2 && statusAfter.json?.live === 0 && !afterTrash.isError && Array.isArray(afterBody.hits) && afterBody.truncated !== true && afterDemoHits === 0,
       "demo trash: the owner's trash moves both demo calls to the trash, and search returns none of them after",
-      `trash ${dTrash.status} ${JSON.stringify(dTrash.json)}; live after ${statusAfter.json?.live}; search after ${(afterBody.moments ?? []).length}`,
+      `trash ${dTrash.status} ${JSON.stringify(dTrash.json)}; live after ${statusAfter.json?.live}; search after ${afterTrash.isError ? "refused" : `hits in demo calls ${afterDemoHits}`} (${afterTrash.text.slice(0, 80)})`,
     );
 
     // ---- 4. two kinds of token (SAA-244) -----------------------------------

@@ -1,18 +1,13 @@
-// SAA-370 step 1: a capture is ready once its transcript is stored, not once
-// extraction finishes. POST /captures writes status, duration_sec and ended_at
-// (extract.ts READY_COLUMNS) in the transaction that stores the transcript; the
-// promotion writes the same values again; a failed extraction writes nothing to
-// the recording.
+// SAA-370 step 1: a capture is ready once its transcript is stored. POST
+// /captures writes status, duration_sec and ended_at (pipeline/ready.ts
+// READY_COLUMNS) in the transaction that stores the transcript; nothing after it
+// changes them. Since step 3 no extraction job is queued at all.
 //
 //   a  a capture just stored, no worker run yet: ready, duration_sec the longest
-//      track's duration_s, ended_at started_at plus that, no current run, one extract
-//      job queued
-//   b  that capture's extraction then fails (three 400s from the stub model): the
-//      job is failed, and status, duration_sec and ended_at are exactly what a
-//      read them
-//   c  a second capture whose extraction succeeds: the job is done and a current
-//      run is set, and status, duration_sec and ended_at are exactly what they
-//      were right after its POST
+//      track's duration_s, ended_at started_at plus that, no current run, no
+//      extract job, one embed_lines job queued
+//   b  the worker then runs that capture's jobs: every one done, and status,
+//      duration_sec and ended_at are exactly what a read them, with no current run
 //
 // Values are compared as the database prints them (duration_sec::text, ended_at
 // in UTC as text), so "unchanged" means byte for byte.
@@ -28,9 +23,9 @@
 import express from "express";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { and, eq, ne } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db, pool, schema } from "../db/index.js";
-import { makeStubEmbedder, makeStubModel } from "../extract/stub-model.js";
+import { makeStubEmbedder } from "../lib/stub-embedder.js";
 import { dropAccount, endPool, makeAccount, refuseUnlessScratch, type Fixture } from "../extract/fixtures-for-checks.js";
 import { capturesPost } from "./captures.js";
 import { errorHandler } from "../lib/http.js";
@@ -47,7 +42,6 @@ function check(name: string, ok: boolean, detail = ""): void {
 const firstLine = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 200);
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-const PHRASE = "TEAL-OTTER-2093";
 const STARTED_AT = "2026-10-10T10:00:00.000Z";
 // The longest track is the system tap's; the mic stops a quarter second earlier.
 const WANT_DURATION = "600.5";
@@ -87,7 +81,6 @@ type Row = { status: string; duration: string | null; ended: string | null; run:
 
 async function main(): Promise<void> {
   await refuseUnlessScratch("check-ready-at-upload");
-  process.env.ANTHROPIC_API_KEY = "stub-key";
   // The worker claims any job in the table, so the run starts from an empty one
   // (refuseUnlessScratch has already refused anything but the scratch database).
   const leftovers = await pool.query("delete from jobs");
@@ -118,9 +111,7 @@ async function main(): Promise<void> {
     );
     return r.rows[0];
   };
-  // Not embed_lines (SAA-370 step 2; check-embed-lines covers it).
-  const jobsOf = (recordingId: string) =>
-    db.select().from(schema.jobs).where(and(eq(schema.jobs.recordingId, recordingId), ne(schema.jobs.kind, "embed_lines"))).orderBy(schema.jobs.createdAt);
+  const jobsOf = (recordingId: string) => db.select().from(schema.jobs).where(eq(schema.jobs.recordingId, recordingId)).orderBy(schema.jobs.createdAt);
   const settle = async (recordingId: string, ms = 30_000) => {
     const t0 = Date.now();
     for (;;) {
@@ -131,15 +122,14 @@ async function main(): Promise<void> {
     }
   };
   const workers: JobWorker[] = [];
-  const runToEnd = async (stub: ReturnType<typeof makeStubModel>, recordingId: string) => {
-    const w = new JobWorker({ anthropicFetch: stub.fetch, embedder: makeStubEmbedder(), renewMs: 200, leaseMs: 10_000, backoffMs: [40, 40], passingBackoffMs: [40, 40, 40, 40, 40, 40] });
+  const runToEnd = async (recordingId: string) => {
+    const w = new JobWorker({ embedder: makeStubEmbedder(), renewMs: 200, leaseMs: 10_000, backoffMs: [40, 40], passingBackoffMs: [40, 40, 40, 40, 40, 40] });
     workers.push(w);
     w.wake();
     const jobs = await settle(recordingId);
     await w.stop();
     return jobs;
   };
-  const model = (o: { failStatus?: number } = {}) => makeStubModel({ segmentCount: SEGS.length, phrase: PHRASE, ...o });
   const wanted = (r: Row | undefined): boolean => !!r && r.status === "ready" && r.duration === WANT_DURATION && r.ended === WANT_ENDED_UTC;
   const same = (x: Row | undefined, y: Row | undefined): boolean => !!x && !!y && x.status === y.status && x.duration === y.duration && x.ended === y.ended;
 
@@ -151,28 +141,21 @@ async function main(): Promise<void> {
     const jobsA = await jobsOf(ra);
     check("a POST /captures answers 201", pa.status === 201, JSON.stringify({ status: pa.status, error: pa.json.error }));
     check(
-      `a straight after the upload, before any extraction: status ready, duration_sec ${WANT_DURATION}, ended_at ${WANT_ENDED_UTC} UTC`,
+      `a straight after the upload, before the worker runs: status ready, duration_sec ${WANT_DURATION}, ended_at ${WANT_ENDED_UTC} UTC`,
       wanted(rowA),
       JSON.stringify(rowA),
     );
-    check("a no current run yet, and one extract job queued", !!rowA && rowA.run === null && jobsA.length === 1 && jobsA[0].kind === "extract" && jobsA[0].state === "queued", JSON.stringify({ run: rowA?.run, jobs: jobsA.map((j) => [j.kind, j.state]) }));
+    check(
+      "a no current run, no extract job, and one embed_lines job queued",
+      !!rowA && rowA.run === null && jobsA.length === 1 && jobsA[0].kind === "embed_lines" && jobsA[0].state === "queued",
+      JSON.stringify({ run: rowA?.run, jobs: jobsA.map((j) => [j.kind, j.state]) }),
+    );
 
     // ---- b ---------------------------------------------------------------------
-    const failing = model({ failStatus: 400 });
-    const jobsB = await runToEnd(failing, ra);
+    const jobsB = await runToEnd(ra);
     const rowB = await rowOf(ra);
-    check("b the extraction fails: the job is failed after 3 attempts", jobsB.length === 1 && jobsB[0].state === "failed" && jobsB[0].attempts === 3, JSON.stringify(jobsB.map((j) => [j.kind, j.state, j.attempts, j.errorClass])));
-    check("b the recording is still ready, with duration_sec and ended_at exactly as a read them, and no current run", wanted(rowB) && same(rowA, rowB) && rowB.run === null, JSON.stringify({ a: rowA, b: rowB }));
-
-    // ---- c ---------------------------------------------------------------------
-    const pc = await post(payload());
-    const rc = String(pc.json.recordingId);
-    const rowC0 = await rowOf(rc);
-    const jobsC = await runToEnd(model(), rc);
-    const rowC = await rowOf(rc);
-    check("c a second capture is ready straight after its upload", pc.status === 201 && wanted(rowC0), JSON.stringify({ status: pc.status, row: rowC0 }));
-    check("c the extraction succeeds: the job is done and a current run is set", jobsC.length === 1 && jobsC[0].state === "done" && !!rowC && rowC.run !== null, JSON.stringify({ jobs: jobsC.map((j) => [j.kind, j.state, j.attempts]), run: rowC?.run }));
-    check("c status, duration_sec and ended_at are exactly what they were right after the upload", wanted(rowC) && same(rowC0, rowC), JSON.stringify({ afterUpload: rowC0, afterExtraction: rowC }));
+    check("b the worker runs the capture's jobs: every one done", jobsB.length > 0 && jobsB.every((j) => j.state === "done"), JSON.stringify(jobsB.map((j) => [j.kind, j.state, j.attempts, j.errorClass])));
+    check("b status, duration_sec and ended_at are exactly as a read them, and no current run", wanted(rowB) && same(rowA, rowB) && rowB.run === null, JSON.stringify({ a: rowA, b: rowB }));
   } finally {
     const attempt = async (what: string, fn: () => Promise<unknown>): Promise<void> => {
       try {

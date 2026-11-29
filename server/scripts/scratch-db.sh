@@ -35,9 +35,9 @@
 #                                 other src/**/check-*.ts by its file name
 #   scratch-db.sh serve           the server (src/index.ts) on the scratch branch,
 #                                 at http://localhost:3000, after the guard, with
-#                                 ANTHROPIC_API_KEY and VOYAGE_API_KEY from
-#                                 ~/.config/clipwise/dev.env so its worker can
-#                                 extract. Password sign-in is on; Google
+#                                 VOYAGE_API_KEY from ~/.config/clipwise/dev.env
+#                                 so its worker can write transcript windows.
+#                                 Password sign-in is on; Google
 #                                 sign-in is on too when dev.env has both
 #                                 GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET,
 #                                 and calendar connect when it also has both
@@ -51,11 +51,6 @@
 #   scratch-db.sh jobs <args>     src/jobs/cli.ts <args> (list, retry,
 #                                 match-backlog) on the scratch branch, after
 #                                 the guard
-#   scratch-db.sh demo-produce    src/demo/produce.ts on the scratch branch, after
-#                                 the guard, with ANTHROPIC_API_KEY and
-#                                 VOYAGE_API_KEY: the two demo calls' moments
-#                                 and embeddings, made once and written to
-#                                 src/demo/demo-call.json
 #   scratch-db.sh sql < file      psql on the scratch branch after the guard, the
 #                                 statements from stdin inside BEGIN READ ONLY
 #                                 ... ROLLBACK
@@ -71,7 +66,7 @@
 #
 # Secrets stay in the settings file (mode 600). Nothing here prints the
 # connection string, the admin password, the auth secret, the branch's test
-# CALL_TEXT_KEY, VOYAGE_API_KEY, ANTHROPIC_API_KEY or GOOGLE_CLIENT_SECRET, and
+# CALL_TEXT_KEY, VOYAGE_API_KEY or GOOGLE_CLIENT_SECRET, and
 # none of them goes on a command line (where `ps` would show it). The test key's
 # id is printed; it is not secret.
 #
@@ -255,7 +250,6 @@ clean_exec() {
         # Set here, with the pin, and nowhere else.
         BETTER_AUTH_URL) export BETTER_AUTH_URL="$AUTH_ORIGIN" AUTH_ALLOW_HTTP_ORIGIN=true ;;
         VOYAGE_API_KEY) export VOYAGE_API_KEY="$VOYAGE_VALUE" ;;
-        ANTHROPIC_API_KEY) export ANTHROPIC_API_KEY="$ANTHROPIC_VALUE" ;;
         # Optional: left unset when dev.env does not have it (see cmd_serve).
         GOOGLE_CLIENT_ID) [ -z "${GOOGLE_ID_VALUE:-}" ] || export GOOGLE_CLIENT_ID="$GOOGLE_ID_VALUE" ;;
         GOOGLE_CLIENT_SECRET) [ -z "${GOOGLE_SECRET_VALUE:-}" ] || export GOOGLE_CLIENT_SECRET="$GOOGLE_SECRET_VALUE" ;;
@@ -633,8 +627,7 @@ optional_env_value() {
 cmd_serve() {
   [ $# -eq 0 ] || refuse "usage: scratch-db.sh serve"
   scratch_ready
-  # The worker extracts and embeds, so the server gets the two keys the Mac uses.
-  ANTHROPIC_VALUE="$(real_env_value ANTHROPIC_API_KEY)" || exit 2
+  # The worker embeds transcript windows, so the server gets the Voyage key.
   VOYAGE_VALUE="$(real_env_value VOYAGE_API_KEY)" || exit 2
   # Google sign-in when dev.env has both; the server turns it on only with both
   # (src/auth/auth.ts). Without them it serves password sign-in only.
@@ -653,8 +646,8 @@ cmd_serve() {
   if [ -n "$GOOGLE_REDIRECT_VALUE" ] && [ -n "$CALENDAR_KEY_VALUE" ]; then
     calendar="calendar connect (GOOGLE_OAUTH_REDIRECT_URI and CALENDAR_TOKEN_ENCRYPTION_KEY from dev.env)"
   fi
-  say "serve: src/index.ts at $AUTH_ORIGIN, with ANTHROPIC_API_KEY and VOYAGE_API_KEY; $signin; $calendar"
-  clean_exec "$F" DATABASE_URL BETTER_AUTH_SECRET BETTER_AUTH_URL AUTH_PASSWORD_ENABLED AUTH_ALLOWED_EMAIL_DOMAIN ANTHROPIC_API_KEY VOYAGE_API_KEY GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_OAUTH_REDIRECT_URI CALENDAR_TOKEN_ENCRYPTION_KEY CALL_TEXT_KEY -- \
+  say "serve: src/index.ts at $AUTH_ORIGIN, with VOYAGE_API_KEY; $signin; $calendar"
+  clean_exec "$F" DATABASE_URL BETTER_AUTH_SECRET BETTER_AUTH_URL AUTH_PASSWORD_ENABLED AUTH_ALLOWED_EMAIL_DOMAIN VOYAGE_API_KEY GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_OAUTH_REDIRECT_URI CALENDAR_TOKEN_ENCRYPTION_KEY CALL_TEXT_KEY -- \
     npx --no-install tsx src/index.ts 2>&1 | scrub
   exit "${PIPESTATUS[0]}"
 }
@@ -689,23 +682,6 @@ cmd_jobs() {
   say "jobs: src/jobs/cli.ts $1"
   clean_exec "$F" DATABASE_URL CALL_TEXT_KEY -- \
     npx --no-install tsx src/jobs/cli.ts "$@" 2>&1 | scrub
-  exit "${PIPESTATUS[0]}"
-}
-
-# The two demo calls' moments and embeddings, made once (SAA-198 step 6):
-# src/demo/produce.ts runs the real extraction and embedding on scratch, from the
-# synthetic scripts src/demo/demo-script.txt and demo-script-2.txt, and writes
-# src/demo/demo-call.json for review and commit. It gets the two keys serve
-# gets, and nothing else.
-cmd_demo_produce() {
-  [ $# -eq 0 ] || refuse "usage: scratch-db.sh demo-produce"
-  scratch_ready
-  [ "$MODE" != data ] || refuse "this scratch branch has main's data; demo-produce runs on an empty scratch branch only"
-  ANTHROPIC_VALUE="$(real_env_value ANTHROPIC_API_KEY)" || exit 2
-  VOYAGE_VALUE="$(real_env_value VOYAGE_API_KEY)" || exit 2
-  say "demo-produce: src/demo/produce.ts, with ANTHROPIC_API_KEY and VOYAGE_API_KEY"
-  clean_exec "$F" DATABASE_URL CLIPWISE_CHECK_SCRATCH_DB ANTHROPIC_API_KEY VOYAGE_API_KEY CALL_TEXT_KEY -- \
-    npx --no-install tsx src/demo/produce.ts 2>&1 | scrub
   exit "${PIPESTATUS[0]}"
 }
 
@@ -921,11 +897,10 @@ case "${1:-}" in
   cli) shift; cmd_cli "$@" ;;
   auth-plan) shift; cmd_auth_plan "$@" ;;
   jobs) shift; cmd_jobs "$@" ;;
-  demo-produce) shift; cmd_demo_produce "$@" ;;
   sql) shift; cmd_sql "$@" ;;
   backfill) shift; cmd_backfill "$@" ;;
   push) shift; cmd_push "$@" ;;
   push-check) shift; cmd_push_check "$@" ;;
   down) cmd_down ;;
-  *) say "usage: scratch-db.sh up [--with-data] | push [--apply] | run <check> | serve | cli <command> | jobs <command> | demo-produce | sql | backfill [--apply] | down" >&2; exit 2 ;;
+  *) say "usage: scratch-db.sh up [--with-data] | push [--apply] | run <check> | serve | cli <command> | jobs <command> | sql | backfill [--apply] | down" >&2; exit 2 ;;
 esac

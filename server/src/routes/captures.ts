@@ -48,14 +48,12 @@
 // (metadata.capture.content_hash).
 //
 // A new capture is stored ready: status, duration_sec and ended_at (SAA-370 step
-// 1, extract.ts READY_COLUMNS). The extraction job is queued in the same
-// transaction as the capture, so a stored capture always has one; so is a
-// calendar match job, when the owner has a
-// calendar connected (SAA-227 part F), and the embed_lines job for its transcript
-// windows (SAA-370 step 2). The end of the request is afterStore(): answer 201, then
-// wake the worker. A repeat creates no job, except that an identity answer or
-// voice names that name a speaker after extraction has started or finished queue
-// a re-extract (jobs/enqueue.ts has the cases).
+// 1, pipeline/ready.ts READY_COLUMNS). The embed_lines job for its transcript
+// windows (SAA-370 step 2) is queued in the same transaction as the capture, and
+// so is a calendar match job when the owner has a calendar connected (SAA-227
+// part F). No extraction job is queued: extraction is off (SAA-370 step 3). The
+// end of the request is afterStore(): answer 201, then wake the worker. A repeat
+// creates no job.
 
 import { createHash } from "node:crypto";
 import type { RequestHandler, Response } from "express";
@@ -75,7 +73,7 @@ import {
   storeIdentityMetadata,
   type IdentityAnswer,
 } from "../ingest/identity.js";
-import { READY_COLUMNS, speakerFingerprintHash } from "../extract/extract.js";
+import { READY_COLUMNS } from "../pipeline/ready.js";
 import { applyInviteeNames, describeInviteeNames, ownerAddressesFor } from "../ingest/invitee-names.js";
 import {
   chosenPeople,
@@ -93,7 +91,7 @@ import { asyncHandler, HttpError, parseBody } from "../lib/http.js";
 import { slugify } from "../lib/slug.js";
 import { BANDS, TRACK_LABELS, TRACK_NAMES, TRACK_VERDICTS } from "../pipeline/classify-capture.js";
 import { voiceLabel } from "../pipeline/diarize.js";
-import { enqueueJob, enqueueReextractForLateNames } from "../jobs/enqueue.js";
+import { enqueueJob } from "../jobs/enqueue.js";
 import { wakeWorker } from "../jobs/registry.js";
 
 const trackSchema = z.enum(["me", "them"]);
@@ -163,9 +161,9 @@ const inviteeNamesSchema = z.array(inviteeNameSchema).max(50);
 // (:640-654, duration_s is null when the length could not be worked out). The
 // fields below are the ones always there at the start (the first six) and the ones
 // the server reads or that are numbers by construction; everything else the
-// recorder adds is kept as sent. The promotion reads duration_s (extract.ts
-// CAPTURE_DURATION_SEC), so a value that is not a number is refused here and
-// never stored.
+// recorder adds is kept as sent. READY_COLUMNS reads duration_s
+// (pipeline/ready.ts CAPTURE_DURATION_SEC), so a value that is not a number is
+// refused here and never stored.
 const manifestTrackSchema = z
   .object({
     track: z.enum(["system", "mic"]),
@@ -270,11 +268,10 @@ type Stored = {
   identityApplied: boolean;
 };
 
-// What happens once a capture is stored and its job committed: the recorder is
+// What happens once a capture is stored and its jobs committed: the recorder is
 // told, then the worker is woken in this process. Ids only in the log.
-function afterStore(res: Response, stored: Stored, people: VoicePeople, jobId: string | null, matchJobId: string | null, embedJobId: string | null): void {
+function afterStore(res: Response, stored: Stored, people: VoicePeople, matchJobId: string | null, embedJobId: string | null): void {
   res.status(201).json({ created: true, ...stored, people });
-  logQueued(jobId, stored.recordingId, "extract");
   logQueued(matchJobId, stored.recordingId, "match");
   logQueued(embedJobId, stored.recordingId, "embed_lines");
   wakeWorker();
@@ -497,7 +494,6 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
       // The voice data on a repeat is not read: the split was made from the first
       // request, and a repeat with the same segments writes nothing for it.
       let identityApplied = false;
-      let namesWritten = false;
       const correcting = Boolean(identity && identity.corrects !== undefined && !identityAlreadyApplied(existing.metadata, identity));
       const answering = Boolean(identity && !correcting && !identityAlreadyApplied(existing.metadata, identity));
       // A correction (SAA-258). Stale when the recording holds a different
@@ -518,21 +514,15 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
       }
       let released: string[] = [];
       if (correcting && identity) {
-        const before = await speakerFingerprintHash(existing.id, tx);
         const correction = await applyIdentityCorrection(tx, existing.id, identity, await chosenPeople(tx, ctx, identity, hostKeys));
         released = correction.releasedPersonIds;
         identityApplied = true;
-        // Extraction runs again only if what it reads changed: an unchanged
-        // answer, saved again, queues nothing.
-        namesWritten ||= (await speakerFingerprintHash(existing.id, tx)) !== before;
       } else if (answering && identity) {
         await applyIdentity(tx, existing.id, identity, await chosenPeople(tx, ctx, identity, hostKeys));
-        const mapping = await applySpeakerNames(tx, existing.id, identity);
+        await applySpeakerNames(tx, existing.id, identity);
         await applyScope(tx, existing.id, identity);
         await storeIdentityMetadata(tx, existing.id, identity);
         identityApplied = true;
-        // Only a speaker name actually written changes what extraction would see.
-        namesWritten ||= mapping.applied.length > 0;
       }
       // The title from the answer just applied, over a placeholder or an
       // earlier fallback only (ingest/title.ts).
@@ -548,16 +538,14 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
       // the answer is a rename, and a rename to "Not sure" clears the name.
       let voiceNamesApplied = false;
       if (voiceNames && !voiceNamesAlreadyApplied(existing.metadata, voiceNames)) {
-        const naming = await applyVoiceNames(tx, existing.id, voiceNames);
+        await applyVoiceNames(tx, existing.id, voiceNames);
         await storeVoiceNamesMetadata(tx, existing.id, voiceNames);
         voiceNamesApplied = true;
-        namesWritten ||= naming.applied.length > 0;
       }
       const dropped = await dropReleasedPeople(tx, ctx.accountId, [...released, ...named.createdIds]);
       const peopleLog = linked ? describeLinking(linked, dropped) : null;
-      const reextractJobId = namesWritten ? await enqueueReextractForLateNames(tx, existing) : null;
       const people = await voicePeopleFor(tx, existing.id);
-      return { kind: "repeat" as const, recordingId: existing.id, identityApplied, voiceNamesApplied, reextractJobId, inviteeNamesLog, peopleLog, people };
+      return { kind: "repeat" as const, recordingId: existing.id, identityApplied, voiceNamesApplied, inviteeNamesLog, peopleLog, people };
     }
 
     const [transcript] = await tx
@@ -652,16 +640,14 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
     }
 
     // Ready once the transcript is stored and read back (SAA-370 step 1): status,
-    // duration_sec and ended_at from the manifest stored above, by the promotion's
-    // own expressions (extract.ts READY_COLUMNS). Extraction no longer decides it;
-    // current_extraction_run says whether moments exist. A repeat writes nothing
-    // here: a capture stored before this change becomes ready at its promotion.
+    // duration_sec and ended_at from the manifest stored above
+    // (pipeline/ready.ts READY_COLUMNS). A repeat writes nothing here.
     await tx.update(schema.recordings).set(READY_COLUMNS).where(eq(schema.recordings.id, recording.id));
 
-    const jobId = await enqueueJob(tx, { accountId: ctx.accountId, recordingId: recording.id, kind: "extract" });
-    // The calendar match, beside extraction and in no set order with it (SAA-227
-    // decisions 10 and 16), only when the owner has a calendar connected now
-    // (decision 17). A capture stored before they connect is the backlog run's.
+    // No extraction job: extraction is off (SAA-370 step 3).
+    // The calendar match (SAA-227 decisions 10 and 16), only when the owner has a
+    // calendar connected now (decision 17). A capture stored before they connect
+    // is the backlog run's.
     const [connected] = await tx
       .select({ id: schema.calendarConnections.id })
       .from(schema.calendarConnections)
@@ -677,7 +663,6 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
 
     return {
       kind: "created" as const,
-      jobId,
       matchJobId,
       embedJobId,
       inviteeNamesLog,
@@ -698,10 +683,8 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
   if (outcome.inviteeNamesLog) console.log(`invitee-names: recording=${outcome.kind === "created" ? outcome.stored.recordingId : outcome.recordingId} ${outcome.inviteeNamesLog}`);
   if (outcome.peopleLog) console.log(`attendee-people: recording=${outcome.kind === "created" ? outcome.stored.recordingId : outcome.recordingId} ${outcome.peopleLog}`);
   if (outcome.kind === "created") {
-    afterStore(res, outcome.stored, outcome.people, outcome.jobId, outcome.matchJobId, outcome.embedJobId);
+    afterStore(res, outcome.stored, outcome.people, outcome.matchJobId, outcome.embedJobId);
     return;
   }
   res.status(200).json({ created: false, recordingId: outcome.recordingId, identityApplied: outcome.identityApplied, voiceNamesApplied: outcome.voiceNamesApplied, people: outcome.people });
-  logQueued(outcome.reextractJobId, outcome.recordingId, "re_extract");
-  if (outcome.reextractJobId) wakeWorker();
 });

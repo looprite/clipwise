@@ -1,9 +1,8 @@
 // Check for the diarize split on the server (SAA-227 decision 4): POST /captures
-// writes the Voice N rows inside the capture's transaction, before the extract job
-// is queued, with pipeline/diarize.ts's gates. Real route and real database; the
+// writes the Voice N rows inside the capture's transaction, before its jobs are
+// queued, with pipeline/diarize.ts's gates. Real route and real database; the
 // request's sign-in is a middleware that sets the access context the capture-token
-// guard would (who may call is check-access's business), and the model is
-// extract/stub-model.ts.
+// guard would (who may call is check-access's business).
 //
 // The Mac's half is played here as the recorder will do it: assignVoice (the
 // majority rule) over a diarize-shaped list of turns gives each `them` segment its
@@ -16,19 +15,17 @@
 //   1   one voice: nothing split, the single `them` row stands
 //   g   three voices, but the identity answer names the one guest: nothing split,
 //       `them` carries the name
-//   j   the queued extract job sees the split: one job, queued, in the same commit
-//       as the Voice rows; a run on it is built on the split roster
+//   j   the upload's queued embed_lines job is in the same commit as the Voice
+//       rows, and no extract job is queued (SAA-370 step 3)
 //
 //   scripts/scratch-db.sh run check-diarize-split
 
 import express from "express";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db, pool, schema } from "../db/index.js";
 import { dropAccount, endPool, makeAccount, refuseUnlessScratch } from "../extract/fixtures-for-checks.js";
-import { runExtraction, speakerFingerprintHash } from "../extract/extract.js";
-import { makeStubModel } from "../extract/stub-model.js";
 import { errorHandler } from "../lib/http.js";
 import { capturesPost } from "../routes/captures.js";
 import { assignVoice, type DiarizeSegment } from "./diarize.js";
@@ -101,7 +98,6 @@ function payload(segments: Seg[], extra: Record<string, unknown> = {}): Record<s
 
 async function main(): Promise<void> {
   await refuseUnlessScratch("check-diarize-split");
-  process.env.ANTHROPIC_API_KEY = "stub-key";
   const fx = await makeAccount("check-diarize-split");
   const app = express();
   app.use(express.json({ limit: "16mb" }));
@@ -172,25 +168,20 @@ async function main(): Promise<void> {
       JSON.stringify(rowsg.map((r) => r.label)) + " " + gotg.join(","),
     );
 
-    // j. the queued job sees the split.
+    // j. the upload's job is committed with the split.
     const both = (await pool.query(
-      `select (select count(*)::int from jobs where recording_id = $1 and kind = 'extract' and state = 'queued') as jobs,
+      `select (select count(*)::int from jobs where recording_id = $1 and kind = 'embed_lines' and state = 'queued') as embed,
+              (select count(*)::int from jobs where recording_id = $1 and kind = 'extract') as extract,
               (select count(*)::int from speakers where recording_id = $1 and label ~ '^Voice [0-9]+$') as voices,
               (select count(*)::int from speakers where recording_id = $1 and label = 'them') as them`,
       [rec3],
     )).rows[0];
-    check("j: one queued extract job, committed with the three Voice rows and no `them`", both.jobs === 1 && both.voices === 3 && both.them === 0, JSON.stringify(both));
-    const stub = makeStubModel({ segmentCount: ALL_COVERED.length, phrase: "check-diarize-split" });
-    await runExtraction(rec3, { client: stub.client });
-    const [rec] = await db.select({ metadata: schema.recordings.metadata }).from(schema.recordings).where(eq(schema.recordings.id, rec3));
-    const fp = (rec?.metadata as { extraction_speaker_fingerprint?: string } | null)?.extraction_speaker_fingerprint;
     check(
-      "j: a run on that recording is built on the split roster (its stored speaker fingerprint is the roster's with Voice 1..3)",
-      typeof fp === "string" && fp === (await speakerFingerprintHash(rec3)) && (await speakerRows(rec3)).filter((r) => /^Voice /.test(r.label)).length === 3,
-      `fp=${fp ? "set" : "missing"}`,
+      "j: one queued embed_lines job and no extract job, committed with the three Voice rows and no `them`",
+      both.embed === 1 && both.extract === 0 && both.voices === 3 && both.them === 0,
+      JSON.stringify(both),
     );
     await db.delete(schema.jobs).where(eq(schema.jobs.accountId, fx.accountId));
-    await db.execute(sql`delete from moments where recording_id = ${rec3}`);
   } finally {
     server.close();
     await dropAccount(fx);

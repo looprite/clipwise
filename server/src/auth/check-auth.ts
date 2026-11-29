@@ -501,7 +501,7 @@ async function main(): Promise<void> {
       const recorderMissing = recorderSentences.filter((s) => !once(recorderPage, s));
       record(recorderMissing.length === 0, "consent, recorder: each sentence of its own wording appears exactly once", `not exactly once: ${JSON.stringify(recorderMissing)}`);
       record(listClosed(recorderPage), "consent, recorder: the list of what it can do is one closed <ul>, every <li> closed");
-      const claudeWords = ["cannot change anything", "Claude app you trust", "search the moments", "read those calls"];
+      const claudeWords = ["cannot change anything", "Claude app you trust", "search and read the transcripts", "moments stored from those calls"];
       const leaked = claudeWords.filter((w) => recorderPage.includes(w));
       record(leaked.length === 0, "consent, recorder: none of the claude.ai wording appears", `found: ${JSON.stringify(leaked)}`);
       const claudePage = await page("some-claude-client");
@@ -509,8 +509,8 @@ async function main(): Promise<void> {
         "<h1>Allow access?</h1>",
         "wants to connect to Clipwise.",
         "Only continue if you started this from a Claude app you trust.",
-        "<li>search the moments of the calls you recorded and the calls your team has shared,</li>",
-        "<li>read those calls' transcripts.</li>",
+        "<li>search and read the transcripts of the calls you recorded and the calls your team has shared,</li>",
+        "<li>search the moments stored from those calls before November 29, 2026.</li>",
         "It cannot change anything, and it cannot see other people's private calls.",
       ];
       const claudeMissing = claudeSentences.filter((s) => !once(claudePage, s));

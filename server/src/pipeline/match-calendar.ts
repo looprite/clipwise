@@ -1,8 +1,7 @@
 // Matches a stored recording to an event on its owner's calendar and applies
 // the match (SAA-115 step 3; SAA-227 part F). Runs on the server as a match job
-// (jobs/worker.ts), queued by POST /captures beside extraction when the owner
-// has a calendar connected. Extraction reads nothing a match writes, so the two
-// run in no set order.
+// (jobs/worker.ts), queued by POST /captures when the owner has a calendar
+// connected.
 //
 // The matching rule below is settled and measured against 22 real captures
 // (2026-09-17 dry run): start alignment, never originalStartTime, 10-minute
@@ -12,7 +11,7 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
-import { CAPTURE_DURATION_SEC, LeaseLostError } from "../extract/extract.js";
+import { CAPTURE_DURATION_SEC, LeaseLostError } from "./ready.js";
 import { decrypt, encrypt } from "../lib/crypto.js";
 import {
   type CalendarEvent,
@@ -239,8 +238,8 @@ export type RecordingMatch =
 // (ingest/calendar-match.ts). Only the owner's connection is used (decision 8).
 //
 // signal aborts the Google calls in flight (the job's own). With a lease guard
-// the apply is fenced like extraction's promotion: in one transaction the job's
-// row is locked FOR UPDATE and must still hold this lease in state running.
+// the apply is fenced: in one transaction the job's row is locked FOR UPDATE and
+// must still hold this lease in state running.
 export async function matchRecording(
   recordingId: string,
   opts: { signal?: AbortSignal; leaseGuard?: { jobId: string; leaseToken: string } } = {},
@@ -251,7 +250,7 @@ export async function matchRecording(
       ownerMemberId: schema.recordings.ownerMemberId,
       startedAt: schema.recordings.startedAt,
       endedAt: schema.recordings.endedAt,
-      // Stored at POST /captures, so known before extraction writes ended_at.
+      // Stored at POST /captures with the manifest, so known whatever ended_at holds.
       captureDurationSec: sql<number | null>`${CAPTURE_DURATION_SEC}`,
       stem: sql<string | null>`${schema.recordings.metadata}->'capture'->>'stem'`,
     })

@@ -1,11 +1,13 @@
 // The jobs worker (SAA-227 parts D and E): takes the work POST /captures queued
-// and does it in this process. Extraction and its embeddings, the calendar
-// match (part F), and the transcript windows (SAA-370 step 2, embed-lines.ts).
+// and does it in this process: the calendar match (part F) and the transcript
+// windows (SAA-370 step 2, embed-lines.ts). Extraction is off (SAA-370 step 3):
+// an extract or re_extract job left in the table from before is finished done,
+// with nothing run and nothing written.
 //
 // What it promises:
 //   - One job at a time.
 //   - embed_lines is taken only when no job of another kind is runnable, so a
-//     backfill of windows never holds up a new call's extraction or match.
+//     backfill of windows never holds up a new call's match.
 //   - No timer polls the table, and nothing listens for notifications; either
 //     would keep Neon awake. It runs when woken (a capture was stored), once at
 //     boot (start(): one SELECT), and from a one-shot timer set only when the
@@ -15,44 +17,33 @@
 //   - A job is claimed under a lease token and a lease of leaseMs, renewed every
 //     renewMs while it runs. If the renewal finds the token gone (or cannot reach
 //     the database for a whole lease), the job's signal is aborted and nothing
-//     more is written for it. Promotion is fenced on the same token
-//     (extract.ts promoteRecording), so a worker that was too slow to notice still
-//     cannot promote.
+//     more is written for it. The match's apply and the windows' write are fenced
+//     on the same token (match-calendar.ts, embed-lines.ts), so a worker that was
+//     too slow to notice still cannot write.
 //   - attempts counts claims. It is given back when an attempt ends through no
-//     fault of the work: shutdown, and a missing ANTHROPIC_API_KEY. A lost lease
+//     fault of the work: shutdown, and a missing VOYAGE_API_KEY. A lost lease
 //     writes nothing, so there is nothing to give back; the new claim counted
 //     itself. A process killed outright keeps its attempt: that is how a job that
 //     crashes the process stops after maxAttempts.
 //   - A failure is retried after backoffMs[attempts - 1] and after maxAttempts
 //     the job is failed. An abort is never a failure, whatever error it surfaced
-//     as (see abort.ts).
-//   - A passing condition (SAA-257: an Anthropic spend limit, credit balance,
-//     402, 429 or 5xx; lib/safe-error passingApiCondition) is retried after
-//     passingBackoffMs[attempts - 1] instead, up to one attempt more than that
-//     ladder has steps, so a limit lifted within a day still ends in a ready
-//     recording with nobody stepping in. The one-shot timer covers the waits.
-//     A lease that runs out is still judged by maxAttempts (claim()).
-//   - Extraction is done once: a job whose recording is already complete does not
-//     call Anthropic (a re_extract does, when the names have changed since the
-//     promoted run was built). Each run's id is recorded on the job before it
-//     writes a row; the next attempt deletes the unpromoted rows of the runs a
-//     killed attempt left. After extraction, any current-run moment without an
-//     embedding is embedded before the job is marked done; if some stay unembedded
-//     the attempt fails.
+//     as.
+//   - A passing condition (Voyage's 429, 5xx or no reply; lib/safe-error
+//     passingApiCondition) is retried after passingBackoffMs[attempts - 1]
+//     instead, up to one attempt more than that ladder has steps, so an outage
+//     lifted within a day still ends in the job done with nobody stepping in.
+//     The one-shot timer covers the waits. A lease that runs out is still judged
+//     by maxAttempts (claim()).
 //   - Nothing of a call is ever written to a log or to the job row: ids, counts,
 //     the error's class, and lib/safe-error's one-line description of it.
 
-import Anthropic from "@anthropic-ai/sdk";
 import type { QueryResult, QueryResultRow } from "pg";
 import { pool } from "../db/index.js";
-import { readExtractionCompletion, runExtraction, speakerFingerprintHash, LeaseLostError } from "../extract/extract.js";
-import { embedMomentsByIds, type Embedder } from "../extract/embeddings.js";
 import { describeCalendarMatchApplication } from "../ingest/calendar-match.js";
 import { matchRecording } from "../pipeline/match-calendar.js";
-import { decryptCallText } from "../lib/call-text.js";
+import { LeaseLostError } from "../pipeline/ready.js";
 import { describeErrorLine, errorClassOf, logError, passingApiCondition } from "../lib/safe-error.js";
-import { momentEmbedText } from "../lib/voyage.js";
-import { abortableFetch } from "./abort.js";
+import type { Embedder } from "../lib/voyage.js";
 import { embedLines } from "./embed-lines.js";
 import type { Wakeable } from "./registry.js";
 
@@ -73,13 +64,15 @@ export type WorkerOptions = {
   // The database call every query goes through; absent, the pool. A check passes
   // one that fails and counts.
   query?: Query;
-  // The fetch under the Anthropic client, and the embedder. Absent: the real ones.
-  anthropicFetch?: typeof fetch;
+  // The embedder for transcript windows. Absent: Voyage.
   embedder?: Embedder;
 };
 
 // 1 min, 5 min, 30 min, 2 h, 6 h, 24 h: seven attempts over about 33 hours.
 export const PASSING_BACKOFF_MS: readonly number[] = [60_000, 300_000, 1_800_000, 7_200_000, 21_600_000, 86_400_000];
+
+// What an extract or re_extract job's done line says (SAA-370 step 3).
+export const EXTRACTION_OFF_NOTE = "extraction is off, SAA-370; nothing run";
 
 export type Query = <R extends QueryResultRow = QueryResultRow>(text: string, params?: unknown[]) => Promise<QueryResult<R>>;
 
@@ -90,22 +83,14 @@ type JobRow = {
   kind: "extract" | "re_extract" | "match" | "embed_lines";
   attempts: number;
   lease_token: string;
-  run_ids: string[];
 };
 
 type Running = { job: JobRow; ctl: AbortController; reason: "lease" | "shutdown" | null };
 
 class MissingApiKeyError extends Error {
-  constructor(variable = "ANTHROPIC_API_KEY") {
+  constructor(variable: string) {
     super(`${variable} not set`);
     this.name = "MissingApiKeyError";
-  }
-}
-
-class EmbeddingIncompleteError extends Error {
-  constructor(count: number) {
-    super(`${count} current-run moment(s) still have no embedding`);
-    this.name = "EmbeddingIncompleteError";
   }
 }
 
@@ -126,7 +111,6 @@ export class JobWorker implements Wakeable {
   private readonly errorRetryMaxMs: number;
   private readonly query: Query;
   private errorStreak = 0;
-  private readonly anthropicFetch: typeof fetch;
   private readonly embedder: Embedder | undefined;
 
   private current: Running | null = null;
@@ -144,7 +128,6 @@ export class JobWorker implements Wakeable {
     this.errorRetryMs = opts.errorRetryMs ?? 30_000;
     this.errorRetryMaxMs = opts.errorRetryMaxMs ?? 3_600_000;
     this.query = opts.query ?? ((text, params) => pool.query(text, params));
-    this.anthropicFetch = opts.anthropicFetch ?? ((input, init) => fetch(input, init));
     this.embedder = opts.embedder;
   }
 
@@ -279,7 +262,7 @@ export class JobWorker implements Wakeable {
          limit 1
          for update skip locked
        )
-       returning id, account_id, recording_id, kind, attempts, lease_token, run_ids`,
+       returning id, account_id, recording_id, kind, attempts, lease_token`,
       [this.leaseMs / 1000],
     );
     return r.rows[0] ?? null;
@@ -313,8 +296,8 @@ export class JobWorker implements Wakeable {
         });
     }, this.renewMs);
     try {
-      await this.execute(cur);
-      await this.finish(cur, "done");
+      const note = await this.execute(cur);
+      await this.finish(cur, note);
     } catch (err) {
       await this.settleFailure(cur, err);
     } finally {
@@ -330,17 +313,21 @@ export class JobWorker implements Wakeable {
     cur.ctl.abort();
   }
 
-  // The work of one attempt, by the job's kind.
-  private async execute(cur: Running): Promise<void> {
+  // The work of one attempt, by the job's kind. Returns a note for the done line,
+  // if any.
+  private async execute(cur: Running): Promise<string | undefined> {
     if (cur.job.kind === "match") return this.executeMatch(cur);
     if (cur.job.kind === "embed_lines") return this.executeEmbedLines(cur);
-    return this.executeExtraction(cur);
+    // extract and re_extract: queued before extraction was switched off (SAA-370
+    // step 3), or retried by hand before the CLI refused them. Nothing is run and
+    // nothing is written; the job is done.
+    return EXTRACTION_OFF_NOTE;
   }
 
   // The call's transcript windows (embed-lines.ts). Voyage's 429, 5xx and no
   // reply are passing conditions (safe-error.ts), so an outage retries on the
-  // long ladder; a missing key gives the attempt back, as for extraction.
-  private async executeEmbedLines(cur: Running): Promise<void> {
+  // long ladder; a missing key gives the attempt back.
+  private async executeEmbedLines(cur: Running): Promise<undefined> {
     const { job, ctl } = cur;
     if (!this.embedder && !process.env.VOYAGE_API_KEY) throw new MissingApiKeyError("VOYAGE_API_KEY");
     const { windows } = await embedLines(
@@ -349,12 +336,13 @@ export class JobWorker implements Wakeable {
     );
     ctl.signal.throwIfAborted();
     this.log(job.id, job.recording_id, job.kind, "windows written", `${windows}`);
+    return undefined;
   }
 
   // A calendar match (SAA-227 part F): the owner's calendar only, the Google calls
   // on this job's signal, the apply fenced on its lease (match-calendar.ts). No
   // match, or no connection any more, is done like a match; a failure retries.
-  private async executeMatch(cur: Running): Promise<void> {
+  private async executeMatch(cur: Running): Promise<undefined> {
     const { job, ctl } = cur;
     const result = await matchRecording(job.recording_id, {
       signal: ctl.signal,
@@ -367,109 +355,20 @@ export class JobWorker implements Wakeable {
           ? `calendar matched, ${result.inviteeCount} invitee(s): ${describeCalendarMatchApplication(result.application)}`
           : `calendar not matched (${result.reason})`),
     );
-  }
-
-  private async executeExtraction(cur: Running): Promise<void> {
-    const { job, ctl } = cur;
-    const signal = ctl.signal;
-    const completion = await readExtractionCompletion(job.recording_id);
-    if (!completion.exists) throw new Error("the recording does not exist");
-
-    // Is there extraction to do? Not if the recording is already complete: a
-    // resumed job must not call Anthropic again. A re_extract is the exception, and
-    // only when the speaker names have changed since the promoted run was built.
-    let needsRun = !completion.complete;
-    if (completion.complete && job.kind === "re_extract") {
-      const stored = await this.query<{ fp: string | null }>(
-        `select metadata->>'extraction_speaker_fingerprint' as fp from recordings where id = $1`,
-        [job.recording_id],
-      );
-      needsRun = stored.rows[0]?.fp !== (await speakerFingerprintHash(job.recording_id));
-    }
-
-    if (needsRun) {
-      if (!process.env.ANTHROPIC_API_KEY) throw new MissingApiKeyError();
-      signal.throwIfAborted();
-      await this.deleteUnpromotedRows(job);
-      const client = new Anthropic({ fetch: abortableFetch(this.anthropicFetch, signal) });
-      await runExtraction(job.recording_id, {
-        client,
-        signal,
-        embedder: this.embedder,
-        leaseGuard: { jobId: job.id, leaseToken: job.lease_token },
-        onRunStart: async (runUuid) => {
-          const r = await this.query(
-            `update jobs set run_ids = array_append(run_ids, $3::uuid), updated_at = now()
-             where id = $1 and lease_token = $2 and state = 'running'`,
-            [job.id, job.lease_token, runUuid],
-          );
-          if (r.rowCount === 0) throw new LeaseLostError();
-        },
-      });
-    }
-
-    signal.throwIfAborted();
-    await this.embedMissing(job, signal);
-    // A run that was redone inside runExtraction (names changed mid-run) left its
-    // first run's rows unpromoted; they are this job's, and recorded.
-    await this.deleteUnpromotedRows(job);
-  }
-
-  // Rows left by runs this job started and did not promote: a killed attempt's,
-  // or the first run of a pair when runExtraction redid it. Only runs recorded on
-  // the job row (read here, so a run recorded a moment ago counts), every moment of
-  // them (collapsed ones included: collapse only ever points inside its own run),
-  // and never the recording's current run. The one foreign key into moments is
-  // clips.moment_id, ON DELETE SET NULL (check-jobs-table asserts that).
-  private async deleteUnpromotedRows(job: JobRow): Promise<void> {
-    const r = await this.query(
-      `delete from moments m using recordings r, jobs j
-       where j.id = $1 and r.id = m.recording_id and m.recording_id = $2
-         and (m.metadata->>'extraction_run') in (select x::text from unnest(j.run_ids) x)
-         and (m.metadata->>'extraction_run') is distinct from (r.metadata->>'current_extraction_run')`,
-      [job.id, job.recording_id],
-    );
-    if (r.rowCount) console.log(`jobs: ${job.id} recording=${job.recording_id} removed ${r.rowCount} unpromoted moment(s)`);
-  }
-
-  // The current run's visible moments that have text and no embedding. Title and
-  // summary are encrypted at rest (SAA-277), so "has text" is decided here, after
-  // decrypting, by the embedder's own rule (momentEmbedText): a blank test in SQL
-  // would see ciphertext, never blank, and a moment the embedder skips would be
-  // counted as missing forever.
-  private async missingEmbeddings(recordingId: string): Promise<string[]> {
-    const r = await this.query<{ id: string; title: string | null; summary: string | null }>(
-      `select m.id, m.title, m.summary from moments m join recordings r on r.id = m.recording_id
-       where m.recording_id = $1
-         and (m.metadata->>'extraction_run') = (r.metadata->>'current_extraction_run')
-         and (m.metadata->>'collapsed_into') is null
-         and m.embedding is null`,
-      [recordingId],
-    );
-    const open = (v: string | null) => (v === null ? null : decryptCallText(v));
-    return r.rows.filter((x) => momentEmbedText(open(x.title), open(x.summary)) !== null).map((x) => x.id);
-  }
-
-  private async embedMissing(job: JobRow, signal: AbortSignal): Promise<void> {
-    const ids = await this.missingEmbeddings(job.recording_id);
-    if (ids.length === 0) return;
-    console.log(`jobs: ${job.id} recording=${job.recording_id} embedding ${ids.length} moment(s) left without one`);
-    await embedMomentsByIds(ids, { embedder: this.embedder, signal });
-    const left = await this.missingEmbeddings(job.recording_id);
-    if (left.length > 0) throw new EmbeddingIncompleteError(left.length);
+    return undefined;
   }
 
   // running → done. Conditioned on the lease token like every write the job makes.
-  private async finish(cur: Running, to: "done"): Promise<void> {
+  private async finish(cur: Running, note?: string): Promise<void> {
     const { job } = cur;
     const r = await this.query(
-      `update jobs set state = $3, finished_at = now(), updated_at = now(), lease_token = null, lease_expires_at = null,
+      `update jobs set state = 'done', finished_at = now(), updated_at = now(), lease_token = null, lease_expires_at = null,
               error_class = null, last_error = null
        where id = $1 and lease_token = $2 and state = 'running'`,
-      [job.id, job.lease_token, to],
+      [job.id, job.lease_token],
     );
     if (r.rowCount === 0) this.log(job.id, job.recording_id, job.kind, "lease lost", "could not mark it done");
-    else this.log(job.id, job.recording_id, job.kind, "running→done");
+    else this.log(job.id, job.recording_id, job.kind, "running→done", note);
   }
 
   // The attempt threw. An abort is not a failure: whatever the error looked like,

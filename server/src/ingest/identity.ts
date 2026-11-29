@@ -129,8 +129,9 @@ export function readIdentityAnswer(
 // Trailing/leading whitespace and empty entries are the typing, not the
 // answer. Order is preserved: host first, then the names as they were typed.
 //
-// A name with an @ is dropped (SAA-221): it is an address typed as a name, and
-// attendee names reach extraction, and so Anthropic. The prompt refuses one and
+// A name with an @ is dropped (SAA-221): it is an address typed as a name, not
+// a name. (It was first dropped because attendee names reached extraction, and
+// so Anthropic; extraction is off since SAA-370 step 3.) The prompt refuses one and
 // the recorder drops it at write time (identity-rules.js buildAnswerDoc); this is the server's
 // backstop. A host name with one is treated as no name.
 export function attendeeRowsFrom(answer: IdentityAnswer): AttendeeRow[] {
@@ -184,8 +185,8 @@ export function identityAlreadyApplied(
 // insert branch (ingest/clipwise.ts) has always written at row-creation time,
 // now written from the paths that apply an answer to a row that already
 // exists (SAA-179), so identityAlreadyApplied above has something to check
-// next time. Same merge pattern as extract.ts's promoteRecording: coalesce
-// plus jsonb_build_object, so unrelated metadata keys are left alone.
+// next time. Merges with coalesce plus jsonb_build_object, so unrelated
+// metadata keys are left alone.
 export async function storeIdentityMetadata(
   executor: typeof db | Tx,
   recordingId: string,
@@ -539,8 +540,7 @@ export type CorrectionApplication = {
 //              never given a person here. releasedPersonIds: the people a
 //              previous attendee row or an unnamed Voice row pointed at that no
 //              new row does
-// Then the answer is stored. Whether extraction runs again is the caller's: it
-// compares the speaker fingerprint before and after.
+// Then the answer is stored.
 export async function applyIdentityCorrection(
   executor: typeof db | Tx,
   recordingId: string,

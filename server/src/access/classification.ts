@@ -132,7 +132,6 @@ export const ROUTES: Record<string, { access: Access; requires: Requires; note: 
   "GET /accounts/:accountId/recordings/:id/attendees": { access: "member", requires: "mcp", note: "404 unless the caller can see it" },
 
   // No caller exists; capture closes it to MCP tokens; a curation requirement is named when a caller exists.
-  "POST /accounts/:accountId/moments": { access: "owner", requires: "capture", note: "hand-curated moment; only the recording's owner" },
   "GET /accounts/:accountId/moments": { access: "member", requires: "mcp", note: "search and index, filtered to what the caller can see" },
   "GET /accounts/:accountId/moments/:id": { access: "member", requires: "mcp", note: "404 unless the caller can see it" },
 

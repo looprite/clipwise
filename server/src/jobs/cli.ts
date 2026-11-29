@@ -12,8 +12,9 @@
 // which can quote a call.
 //
 // retry puts a failed job back in the queue with its attempts at 0. It refuses a
-// job that is not failed, an id with no job, and a recording that already has an
-// active job of that kind. The running server is not told: the job runs when its
+// job that is not failed, an id with no job, a recording that already has an
+// active job of that kind, and an extract or re_extract job: extraction is off
+// (SAA-370 step 3). The running server is not told: the job runs when its
 // worker next looks at the table (its next start, or the next capture stored).
 //
 // match-backlog (SAA-227 decisions 12 and 23) lists the recordings captured
@@ -88,7 +89,7 @@ async function retry(id: string | undefined): Promise<void> {
     r = await pool.query<{ recording_id: string; kind: string }>(
       `update jobs set state = 'queued', attempts = 0, run_after = now(), lease_token = null, lease_expires_at = null,
               error_class = null, last_error = null, started_at = null, finished_at = null, updated_at = now()
-       where id = $1 and state = 'failed'
+       where id = $1 and state = 'failed' and kind not in ('extract', 're_extract')
        returning recording_id, kind`,
       [id],
     );
@@ -98,8 +99,9 @@ async function retry(id: string | undefined): Promise<void> {
     throw err;
   }
   if (r.rowCount === 0) {
-    const cur = await pool.query<{ state: string }>("select state from jobs where id = $1", [id]);
+    const cur = await pool.query<{ state: string; kind: string }>("select state, kind from jobs where id = $1", [id]);
     if (cur.rows.length === 0) throw new Refusal(`no job with id ${id}`);
+    if (cur.rows[0].kind === "extract" || cur.rows[0].kind === "re_extract") throw new Refusal(`job ${id} not retried: extraction is off (SAA-370)`);
     throw new Refusal(`job ${id} is ${cur.rows[0].state}, not failed; only a failed job can be retried`);
   }
   say(`job ${id} recording=${r.rows[0].recording_id} kind=${r.rows[0].kind} failed→queued, attempts 0 (it runs when the server's worker next looks: its next start, or the next capture stored)`);

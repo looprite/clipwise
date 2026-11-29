@@ -298,8 +298,8 @@ const CLIENT_CONSENT = `<h1>Allow access?</h1>
 <p class="muted">It will send you back to <span id="host" class="host"></span> once you decide. Only continue if you started this from a Claude app you trust.</p>
 <p>It will be able to:</p>
 <ul>
-  <li>search the moments of the calls you recorded and the calls your team has shared,</li>
-  <li>read those calls' transcripts.</li>
+  <li>search and read the transcripts of the calls you recorded and the calls your team has shared,</li>
+  <li>search the moments stored from those calls before November 29, 2026.</li>
 </ul>
 <p class="muted">It cannot change anything, and it cannot see other people's private calls.</p>`;
 

@@ -1,15 +1,15 @@
 // Recovery for the database-free capture pipeline (SAA-227 decision 10). Driven by
 // files only: it finishes the captures whose capture-pipeline record
 // (pipeline-<stem>.json with `pipeline: "capture"`, capture-cli.ts) shows a run
-// that did not finish, by running that pipeline again. recover.ts, which decides
-// from the database, is unchanged and still serves the direct pipeline.
+// that did not finish, by running that pipeline again. (The database-driven
+// recover.ts that served the direct pipeline no longer exists.)
 //
 // A capture is finished again when its record has a step that is not ok or
 // skipped, and no live process is working on it: a step left `running` by a
 // process that has gone (killed mid-step) counts, one whose process is alive
 // does not. A capture with a manifest and no pipeline record at all (the app
-// went before its pipeline started) is run too, as recover.ts runs one with no
-// recording row (SAA-227 part L decision 10). Not retried: a capture in the
+// went before its pipeline started) is run too (SAA-227 part L decision 10).
+// Not retried: a capture in the
 // trash, and one the classifier refused (classify failed), which a second run
 // would refuse the same way. A record the direct pipeline wrote (no
 // `pipeline: "capture"`) is left alone: only one mode runs at a time.

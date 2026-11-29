@@ -21,8 +21,8 @@
 
 import { and, asc, eq, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
-import type { Embedder } from "../extract/embeddings.js";
-import { LeaseLostError } from "../extract/extract.js";
+import type { Embedder } from "../lib/voyage.js";
+import { LeaseLostError } from "../pipeline/ready.js";
 import { collapse } from "../services/transcript-page.js";
 import { currentEmbeddingModel, embed } from "../lib/voyage.js";
 

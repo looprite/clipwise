@@ -21,9 +21,10 @@ import { asyncHandler } from "../lib/http.js";
 import { TOOLS, toolErrorText } from "./tools.js";
 
 const INSTRUCTIONS =
-  "Clipwise holds the moments (decisions, commitments, questions, objections) and transcripts of the team's recorded calls. " +
-  "Use search_moments to find what was said or decided, and its index mode to list which calls happened; use get_transcript to read a call. " +
-  "Use search_transcripts to find the lines where given words were said (`query`, which matches words, not meaning) or the passages about something by meaning (`semanticQuery`), then read around them with get_transcript. " +
+  "Clipwise holds the transcripts of the team's recorded calls. " +
+  "Use search_transcripts to find where something was said, by words (`query`) or by meaning (`semanticQuery`), then read around each hit with get_transcript before concluding what was said or agreed. " +
+  "Use search_moments' index mode to list which calls happened. " +
+  "Calls recorded before 2026-11-29 also have stored moments (decisions, commitments, questions), searchable with search_moments; newer calls have none, so a call with no moments is not a call where nothing happened. " +
   "You can only see calls you recorded and calls teammates shared with the team. " +
   "Results can be partial: check `truncated` on searches and the page notice on transcripts before concluding something is absent.";
 

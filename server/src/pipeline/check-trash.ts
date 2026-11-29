@@ -24,7 +24,7 @@ import { eq, inArray, like, sql } from "drizzle-orm";
 
 import { db, pool, schema } from "../db/index.js";
 import { CLIPWISE_SOURCE } from "../ingest/clipwise.js";
-import { TERMINAL_STATUS } from "../extract/extract.js";
+import { TERMINAL_STATUS } from "./ready.js";
 import { errorHandler } from "../lib/http.js";
 import { captureFiles, isTrashed, markerPath, readMarker, trashedStems, writeMarker } from "../lib/trash-marker.js";
 import { momentsRouter } from "../routes/moments.js";

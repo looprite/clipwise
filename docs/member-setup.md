@@ -89,7 +89,7 @@ You can also turn it on at any time, during setup or after: open System Settings
 - *What has this customer raised in our last three calls that we haven't settled?*
 - *Catch me up on the Panfold project before my 2 pm call.*
 
-Answers come from what was actually said, and Claude can point to the call and the moment each one came from, so you can check it. Claude sees only your own calls and any your team has shared.
+Answers come from what was actually said, and Claude can point to the call and the line each one came from, so you can check it. Claude sees only your own calls and any your team has shared.
 
 Until this connector is on, your calls are recorded, but nothing can answer questions about them.
 

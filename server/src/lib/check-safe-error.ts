@@ -2,22 +2,21 @@
 //
 // A known phrase stands for the words of a call. It is put into real error
 // objects of every kind that can carry input (a Drizzle query error, a Postgres
-// error, a JSON.parse failure, an Anthropic API error, a Zod error, a Voyage
+// error, a JSON.parse failure, an SDK-shaped API error, a Zod error, a Voyage
 // failure), each is sent through the real errorHandler with console.error
 // captured, and the phrase must not appear in what was logged. Each case has a
 // control: what the old code printed (console.error(err), which is
 // util.inspect) DOES contain the phrase, so the check is not passing because the
 // phrase never reached the error.
 //
-// Passing conditions (SAA-257): an Anthropic spend-limit 400, credit 400, 402 and
-// 529 are passing conditions and keep Anthropic's message; an Anthropic content
-// 400 is not and does not. A Voyage-shaped 5xx (a status, headers, a request id
-// and a body whose message holds the phrase, as an SDK error has) is not one
-// either and keeps no message: only the Anthropic SDK's own class can be.
+// Passing conditions (SAA-257; Voyage's alone since SAA-370 step 3): a
+// VoyageHttpError with status 429, a 5xx, or 0 (no reply) is one, alone or as the
+// cause of our own error; a VoyageHttpError 400 is not. An SDK-shaped error (a
+// status, headers, a request id and a body whose message holds the phrase) is
+// never one, whatever its status, and keeps no message.
 //
 //   npx tsx src/lib/check-safe-error.ts
 
-import Anthropic from "@anthropic-ai/sdk";
 import express from "express";
 import type { AddressInfo } from "node:net";
 import { DrizzleQueryError } from "drizzle-orm/errors";
@@ -26,7 +25,21 @@ import { inspect } from "node:util";
 import { z } from "zod";
 import { errorHandler } from "./http.js";
 import { describeError, describeErrorLine, passingApiCondition } from "./safe-error.js";
-import { embed } from "./voyage.js";
+import { embed, VoyageHttpError } from "./voyage.js";
+
+// An API error as an SDK builds one: a status, response headers, a request id,
+// and the API's error body, whose message can quote the input.
+class SdkShapedError extends Error {
+  constructor(
+    readonly status: number,
+    readonly error: { type: string; error: { type: string; message: string } },
+    readonly requestID: string,
+  ) {
+    super(`${status} ${error.error.message}`);
+    this.name = "SdkShapedError";
+  }
+  readonly headers = new Headers({ "request-id": "req_test" });
+}
 
 const PHRASE = "PURPLE-ELEPHANT-4417";
 // JSON.parse quotes the first ten characters of its input, not the whole phrase.
@@ -105,7 +118,7 @@ async function main(): Promise<void> {
   const drizzleMultiline = new DrizzleQueryError("insert into segments (text) values ($1)", [`first line\n    at ${PHRASE} (meeting.txt:1:1)`], new Error("socket closed"));
   const jsonStart = (() => { try { JSON.parse(`${PHRASE} said this`); } catch (e) { return e; } })();
   const jsonMiddle = (() => { try { JSON.parse(`{"text": "${PHRASE}", oops}`); } catch (e) { return e; } })();
-  const api = new Anthropic.APIError(400, { type: "error", error: { type: "invalid_request_error", message: `bad content: ${PHRASE}` } }, undefined, new Headers({ "request-id": "req_test_123" }));
+  const api = new SdkShapedError(400, { type: "error", error: { type: "invalid_request_error", message: `bad content: ${PHRASE}` } }, "req_test_123");
   // zod 4 leaves the received value out of an issue unless the parse asks for it
   // (reportInput), so this one asks: the error then quotes the value, in its issues
   // and its message, and describeErrorLine has to strip it.
@@ -122,7 +135,7 @@ async function main(): Promise<void> {
     { name: "Postgres error alone (message and detail hold the phrase)", err: pgError(), keeps: ["DatabaseError", "22P02", "table=segments", "constraint=segments_pkey"] },
     { name: "JSON.parse failure, phrase at the start of the input", err: jsonStart, keeps: ["SyntaxError"] },
     { name: "JSON.parse failure, phrase in the middle of the input", err: jsonMiddle, keeps: ["SyntaxError", "position="], control: null },
-    { name: "Anthropic API error (message quotes the input)", err: api, keeps: ["APIError", "status=400", "request_id=req_test_123", "type=invalid_request_error"] },
+    { name: "SDK-shaped API error (message quotes the input)", err: api, keeps: ["SdkShapedError", "status=400", "request_id=req_test_123", "type=invalid_request_error"] },
     { name: "Zod error (message quotes the received value)", err: zod, keeps: ["ZodError", "invalid_value"], handled: true },
     { name: "Voyage failure through the real embed()", err: voyageErr, keeps: ["voyage embed 400"], control: oldVoyageMessage },
   ];
@@ -190,38 +203,28 @@ async function main(): Promise<void> {
   check("  ...and neither the answer nor the log holds the phrase", !tooBig.text.includes(PHRASE) && !tooBig.logged.includes(PHRASE), `LOGGED: ${tooBig.logged.slice(0, 300)}`);
   server.close();
 
-  // Passing conditions (SAA-257): which errors are, and which keep a message.
-  const SPEND = "You have reached your specified API usage limits. You will regain access on 2026-11-01 at 00:00 UTC.";
-  const CREDIT = "Your credit balance is too low to access the Anthropic API.";
-  const anthropicErr = (status: number, type: string, message: string) =>
-    Anthropic.APIError.generate(status, { type: "error", error: { type, message } }, undefined, new Headers({ "request-id": "req_test_456" }));
-  const passingCases: Array<{ name: string; err: unknown; message: string }> = [
-    { name: "an Anthropic spend-limit 400", err: anthropicErr(400, "invalid_request_error", SPEND), message: SPEND },
-    { name: "an Anthropic credit-balance 400", err: anthropicErr(400, "invalid_request_error", CREDIT), message: CREDIT },
-    { name: "an Anthropic 402 billing_error", err: anthropicErr(402, "billing_error", "Billing issue on this account."), message: "Billing issue on this account." },
-    { name: "an Anthropic 529 overloaded_error", err: anthropicErr(529, "overloaded_error", "Overloaded"), message: "Overloaded" },
-    { name: "an Anthropic spend-limit 400 as the cause of our own error", err: new Error("extraction failed", { cause: anthropicErr(400, "invalid_request_error", SPEND) }), message: SPEND },
+  // Passing conditions (SAA-257): which errors are, and what their line keeps.
+  const passingCases: Array<{ name: string; err: unknown; keeps: string }> = [
+    { name: "a Voyage 429", err: new VoyageHttpError(429), keeps: "voyage embed 429" },
+    { name: "a Voyage 503", err: new VoyageHttpError(503), keeps: "voyage embed 503" },
+    { name: "a Voyage request with no reply", err: new VoyageHttpError(0), keeps: "voyage embed: no reply" },
+    { name: "a Voyage 429 as the cause of our own error", err: new Error("embedding failed", { cause: new VoyageHttpError(429) }), keeps: "voyage embed 429" },
   ];
   for (const c of passingCases) {
     const line = describeErrorLine(c.err);
-    check(`${c.name} is a passing condition, and its line keeps Anthropic's message`, passingApiCondition(c.err) && line.includes(`message=${JSON.stringify(c.message)}`), `LINE: ${line}`);
+    check(`${c.name} is a passing condition, and its line names the class and the status`, passingApiCondition(c.err) && line.includes("VoyageHttpError") && line.includes(c.keeps), `LINE: ${line}`);
   }
+  check("control: a Voyage 400 is not a passing condition", !passingApiCondition(new VoyageHttpError(400)));
   const contentLine = describeErrorLine(api);
-  check("an Anthropic content 400 (the message quotes the input) is not a passing condition and keeps no message", !passingApiCondition(api) && !contentLine.includes("message=") && !contentLine.includes(PHRASE), `LINE: ${contentLine}`);
+  check("an SDK-shaped 400 (the message quotes the input) is not a passing condition and keeps no message", !passingApiCondition(api) && !contentLine.includes("message=") && !contentLine.includes(PHRASE), `LINE: ${contentLine}`);
 
-  // A Voyage-shaped 5xx: everything an SDK error carries, but not Anthropic's class.
-  class VoyageAPIError extends Error {
-    status = 503;
-    headers = new Headers({ "request-id": "req_voyage_789" });
-    requestID = "req_voyage_789";
-    error = { type: "error", error: { type: "api_error", message: `service unavailable while embedding: ${PHRASE}` } };
-  }
-  const voyageShaped = new VoyageAPIError(`503 service unavailable while embedding: ${PHRASE}`);
-  const voyageLine = describeErrorLine(voyageShaped);
-  check("control: the Voyage-shaped 5xx is read as an API error (its status and request id are on the line)", voyageLine.includes("status=503") && voyageLine.includes("request_id=req_voyage_789"), `LINE: ${voyageLine}`);
-  check("a Voyage-shaped 5xx whose message holds the phrase is not a passing condition", !passingApiCondition(voyageShaped));
-  check("  ...and its message is not kept: no message= and no phrase on the line or in the full form", !voyageLine.includes("message=") && !voyageLine.includes(PHRASE) && !describeError(voyageShaped).includes(PHRASE), `LINE: ${voyageLine}`);
-  check("the real embed()'s Voyage failure is not a passing condition", voyageErr !== undefined && !passingApiCondition(voyageErr));
+  // An SDK-shaped 5xx: everything an SDK error carries, but not VoyageHttpError.
+  const sdk503 = new SdkShapedError(503, { type: "error", error: { type: "api_error", message: `service unavailable while embedding: ${PHRASE}` } }, "req_voyage_789");
+  const sdkLine = describeErrorLine(sdk503);
+  check("control: the SDK-shaped 5xx is read as an API error (its status and request id are on the line)", sdkLine.includes("status=503") && sdkLine.includes("request_id=req_voyage_789"), `LINE: ${sdkLine}`);
+  check("an SDK-shaped 5xx whose message holds the phrase is not a passing condition", !passingApiCondition(sdk503));
+  check("  ...and its message is not kept: no message= and no phrase on the line or in the full form", !sdkLine.includes("message=") && !sdkLine.includes(PHRASE) && !describeError(sdk503).includes(PHRASE), `LINE: ${sdkLine}`);
+  check("the real embed()'s Voyage 400 failure is not a passing condition", voyageErr !== undefined && !passingApiCondition(voyageErr));
 
   // What callers and checks match on must survive unchanged.
   const notFound = new Error("recording 11111111-2222-3333-4444-555555555555 not found");

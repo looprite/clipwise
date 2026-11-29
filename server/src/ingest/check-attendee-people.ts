@@ -35,10 +35,10 @@
 //       member's display name stays unlinked even though a person with that
 //       name exists (control: another guest links); and, on a correction, a
 //       guest named as the answer's self name stays unlinked too
-//   f   the fingerprint: a names-only recording made before step 2 keeps its
-//       rows, its stored extraction fingerprint and its fingerprint hash, and
-//       gets no re_extract, while later captures name the same guest. A linked
-//       recording's fingerprint hash is the same with its person ids nulled
+//   f   an older recording: a names-only recording made before step 2, and
+//       extracted before SAA-370 step 3, keeps its rows and its stored
+//       extraction fingerprint, and gets no re_extract, while later captures
+//       name the same guest. (The fingerprint hash went with extraction.)
 //
 //   scripts/scratch-db.sh run check-attendee-people
 
@@ -48,8 +48,6 @@ import type { AddressInfo } from "node:net";
 import { eq } from "drizzle-orm";
 import { db, pool, schema } from "../db/index.js";
 import { dropAccount, endPool, makeAccount, makeRecording, refuseUnlessScratch } from "../extract/fixtures-for-checks.js";
-import { runExtraction, speakerFingerprintHash } from "../extract/extract.js";
-import { makeStubModel } from "../extract/stub-model.js";
 import { errorHandler } from "../lib/http.js";
 import { capturesPost } from "../routes/captures.js";
 
@@ -103,7 +101,6 @@ const answer = (guests: Guest[], self = "Check Host") => ({
 
 async function main(): Promise<void> {
   await refuseUnlessScratch("check-attendee-people");
-  process.env.ANTHROPIC_API_KEY = "stub-key";
   const fx = await makeAccount("check-attendee-people");
   const other = await makeAccount("check-attendee-people-other");
   const [memberB] = await db
@@ -161,16 +158,19 @@ async function main(): Promise<void> {
   };
 
   try {
-    // f (before). A names-only recording as main holds them, extracted once.
+    // f (before). A names-only recording as main holds them, extracted once
+    // before step 3: ready, with a promoted run and the fingerprint it was built on.
     const rec0 = await makeRecording(fx, { segments: 4, attendeeName: "Ann Example" });
-    await runExtraction(rec0, { client: makeStubModel({ segmentCount: 4, phrase: "check-attendee-people" }).client });
+    await pool.query(
+      `update recordings set status = 'ready', metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('current_extraction_run', gen_random_uuid()::text, 'extraction_speaker_fingerprint', 'check-attendee-people-fp') where id = $1`,
+      [rec0],
+    );
     const state0 = async () => JSON.stringify({
       attendees: (await pool.query(`select name, is_host, person_id from attendees where recording_id = $1 order by name`, [rec0])).rows,
       fp: (await pool.query(`select metadata->>'extraction_speaker_fingerprint' as fp from recordings where id = $1`, [rec0])).rows[0].fp,
       jobs: (await pool.query(`select count(*)::int as n from jobs where recording_id = $1 and kind = 're_extract'`, [rec0])).rows[0].n,
     });
     const before0 = await state0();
-    const hash0 = await speakerFingerprintHash(rec0);
     check("f: control: the old recording has a stored extraction fingerprint", JSON.parse(before0).fp !== null, before0);
 
     // c. a new name creates a person.
@@ -353,21 +353,7 @@ async function main(): Promise<void> {
     // f (after). The old recording is as it was; nothing is queued for it.
     const after0 = await state0();
     check("f: the old recording's attendees, stored fingerprint and re_extract count are unchanged", after0 === before0, `${before0}\n     ${after0}`);
-    check("f: its fingerprint hash is unchanged", (await speakerFingerprintHash(rec0)) === hash0);
     check("f: control: its Ann Example row is still unlinked, though Ann Example now has a person", JSON.parse(after0).attendees.some((a: { name: string; person_id: string | null }) => a.name === "Ann Example" && a.person_id === null) && (await peopleNamed("Ann Example")) === 1, after0);
-    const linkedHash = await speakerFingerprintHash(recC);
-    let nulledHash = "";
-    await db
-      .transaction(async (tx) => {
-        await tx.update(schema.attendees).set({ personId: null }).where(eq(schema.attendees.recordingId, recC));
-        nulledHash = await speakerFingerprintHash(recC, tx);
-        throw new Error("rollback");
-      })
-      .catch((err: unknown) => {
-        if (!(err instanceof Error) || err.message !== "rollback") throw err;
-      });
-    check("f: a linked recording's fingerprint hash is the same with its person ids nulled", nulledHash !== "" && nulledHash === linkedHash, `${linkedHash} vs ${nulledHash}`);
-    check("f: control: the rollback left the link in place", !!(await guestRow(recC, "Ann   Example"))?.person_id);
   } finally {
     server.close();
     await dropAccount(fx);

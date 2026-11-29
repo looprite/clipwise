@@ -7,44 +7,32 @@
 // insert: a seeding failure is logged by member id and never stops a member
 // being added. Members who existed before this never get one.
 //
-// Copied from demo-call.json (produce.ts made it once, with the real
-// extraction and embedding), so seeding calls no model and costs nothing. Each
+// Copied from demo-call.json, so seeding calls no model and costs nothing. Each
 // call is one private recording owned by the new member, titled as a demo,
-// with its transcript, speakers (display names only), segments and moments
-// (with their stored embeddings). Nothing else: no people, attendee or invitee
-// rows, so no made-up name reaches the team's address book or search's
-// attendee filter, and no job, so nothing is extracted, matched or embedded
-// again. The moments carry a run id of this recording's own, which search's
-// current-run rule needs.
+// with its transcript, speakers (display names only) and segments. Not its
+// moments: the file still holds the ones a past extraction made, but no moment
+// is seeded since extraction was switched off (SAA-370 step 3), so a new member
+// sees no stored analysis presented as current. Nothing else: no people,
+// attendee or invitee rows, so no made-up name reaches the team's address book
+// or search's attendee filter, and no job, so nothing is matched or embedded.
+// (So the demo calls have no transcript windows yet: search_transcripts'
+// semanticQuery counts them as not yet searchable; a follow-up.)
 //
 // The member removes both from /login (POST /demo/trash, routes/demo.ts); they
 // never remove themselves.
 
-import { randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import demoCallFile from "./demo-call.json" with { type: "json" };
 
 export const DEMO_SOURCE = "clipwise-demo";
 
-type DemoMoment = {
-  kind: string;
-  title: string | null;
-  summary: string | null;
-  start_sec: number;
-  end_sec: number;
-  score: number | null;
-  is_personnel_assessment: boolean;
-  metadata: Record<string, unknown>;
-  embedding_model: string;
-  embedding: number[];
-};
+// demo-call.json's calls also carry `moments`, which are not read.
 type DemoCall = {
   call: number;
   duration_sec: number;
   speakers: Array<{ label: string; display_name: string }>;
   segments: Array<{ order_index: number; speaker: string; start_sec: number; end_sec: number; text: string }>;
-  moments: DemoMoment[];
 };
 type DemoFile = { demo_version: number; calls: DemoCall[] };
 const demoFile = demoCallFile as unknown as DemoFile;
@@ -65,7 +53,6 @@ async function seedCall(member: { id: string; accountId: string }, call: DemoCal
   const spec = DEMO_CALLS[call.call];
   if (!spec) throw new Error(`demo-call.json has a call ${call.call} with no title`);
   return db.transaction(async (tx) => {
-    const runId = randomUUID();
     const startedAt = new Date(now.getTime() - spec.daysBefore * DAY_MS);
     const [recording] = await tx
       .insert(schema.recordings)
@@ -81,7 +68,7 @@ async function seedCall(member: { id: string; accountId: string }, call: DemoCal
         durationSec: call.duration_sec,
         startedAt,
         endedAt: new Date(startedAt.getTime() + call.duration_sec * 1000),
-        metadata: { demo: true, demo_version: demoFile.demo_version, demo_call: call.call, current_extraction_run: runId },
+        metadata: { demo: true, demo_version: demoFile.demo_version, demo_call: call.call },
       })
       .onConflictDoNothing()
       .returning({ id: schema.recordings.id });
@@ -108,22 +95,6 @@ async function seedCall(member: { id: string; accountId: string }, call: DemoCal
         endSec: s.end_sec,
         text: s.text,
         orderIndex: s.order_index,
-      })),
-    );
-    await tx.insert(schema.moments).values(
-      call.moments.map((m) => ({
-        accountId: member.accountId,
-        recordingId: recording.id,
-        kind: m.kind,
-        title: m.title,
-        summary: m.summary,
-        startSec: m.start_sec,
-        endSec: m.end_sec,
-        score: m.score,
-        isPersonnelAssessment: m.is_personnel_assessment,
-        metadata: { ...m.metadata, extraction_run: runId },
-        embedding: m.embedding,
-        embeddingModel: m.embedding_model,
       })),
     );
     return true;

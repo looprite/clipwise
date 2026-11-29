@@ -9,9 +9,9 @@
 // transaction; GET /captures/:captureId/jobs never lists it; the worker takes it
 // only when no other kind is runnable; Voyage 429/5xx are passing conditions.
 //
-//   e1  an upload queues extract and embed_lines, both in the upload's
-//       transaction (created_at equal to the recording's)
-//   e2  GET /captures/:captureId/jobs lists extract only, not embed_lines
+//   e1  an upload queues embed_lines in the upload's transaction (created_at
+//       equal to the recording's), and no extract job (SAA-370 step 3)
+//   e2  GET /captures/:captureId/jobs lists no job: not embed_lines
 //   e3  21 segments with #5 empty and one line of runs of spaces: windows
 //       [0,8] [4,12] [9,16] [13,20]; each window's text sent to Voyage is its
 //       shown lines' words, whitespace collapsed, joined by "\n", no names or
@@ -23,13 +23,13 @@
 //   e5  transcript_windows has no text column, and no row holds a word of a line
 //   e6  four 429s from Voyage, then an answer: the job is done on attempt 5
 //       (the passing ladder; the ordinary one fails at 3), with its window, and
-//       the jobs route still lists extract only
+//       the jobs route still lists no job
 //   e7  the recording deleted while its window embedding is in flight: no
 //       windows left for it, and the worker goes on to finish the next call
 //   e8  a late identity answer on a repeat upload: no new embed_lines job, no
 //       new Voyage request for that call, windows byte-identical
-//   e9  claim order: of two uploads, the second's extract starts before the
-//       first's embed_lines
+//   e9  claim order: of two uploads, a match job on the second (queued after
+//       both uploads) starts before the first's embed_lines
 //   e10 jobs embed-backlog lists a call with segments and no windows or job;
 //       --queue queues exactly one embed_lines job for it; a second run no longer
 //       lists it, nor a call that already has windows
@@ -37,9 +37,9 @@
 //       of a line. Control: those words reached Voyage
 //
 // Voyage is a stub at the fetch boundary (api.voyageai.com only), so the real
-// lib/voyage.ts embed() and its error path run. Extraction is a stub that
-// answers 400, so extract jobs fail fast and never call Voyage: every Voyage
-// request here is the window embedding. The stub's vector is a bag of words, so
+// lib/voyage.ts embed() and its error path run. There is no extraction (SAA-370
+// step 3), and a match job with no calendar connection calls nothing: every
+// Voyage request here is the window embedding. The stub's vector is a bag of words, so
 // a stored vector can be tied to the text it was made from.
 //
 // Proof by breaking, once the build exists (each should turn its case FAIL):
@@ -61,7 +61,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { eq } from "drizzle-orm";
 import { db, pool, schema } from "../db/index.js";
-import { makeStubModel } from "../extract/stub-model.js";
 import { dropAccount, endPool, makeAccount, refuseUnlessScratch, type Fixture } from "../extract/fixtures-for-checks.js";
 import { capturesPost } from "../routes/captures.js";
 import { captureScopeRouter } from "../routes/capture-scope.js";
@@ -196,7 +195,6 @@ type JobRow = { kind: string; state: string; attempts: number; created: string; 
 
 async function main(): Promise<void> {
   await refuseUnlessScratch(WHO);
-  process.env.ANTHROPIC_API_KEY = "stub-key";
   process.env.VOYAGE_API_KEY = "stub-voyage-key";
   // The worker claims any job in the table, so the run starts from an empty one
   // (refuseUnlessScratch has already refused anything but the scratch database).
@@ -249,9 +247,8 @@ async function main(): Promise<void> {
   const safeWindows = async (recordingId: string) => (hasTable ? windowsOf(recordingId) : []);
 
   const workers: JobWorker[] = [];
-  const failingModel = makeStubModel({ segmentCount: 1, phrase: "check", failStatus: 400 });
   const newWorker = () => {
-    const w = new JobWorker({ anthropicFetch: failingModel.fetch, renewMs: 200, leaseMs: 10_000, backoffMs: [40, 40], passingBackoffMs: [40, 40, 40, 40, 40, 40] });
+    const w = new JobWorker({ renewMs: 200, leaseMs: 10_000, backoffMs: [40, 40], passingBackoffMs: [40, 40, 40, 40, 40, 40] });
     workers.push(w);
     return w;
   };
@@ -320,13 +317,13 @@ async function main(): Promise<void> {
     const recCreated = (await pool.query<{ c: string }>(`select created_at::text as c from recordings where id = $1`, [r1])).rows[0]?.c;
     const j1 = await jobsOf(r1);
     check(
-      "e1 the upload queues extract and embed_lines, both in the upload's transaction",
-      JSON.stringify(j1.map((j) => j.kind).sort()) === JSON.stringify(["embed_lines", "extract"]) && j1.every((j) => j.state === "queued" && j.created === recCreated),
+      "e1 the upload queues embed_lines in the upload's transaction, and no extract job",
+      JSON.stringify(j1.map((j) => j.kind).sort()) === JSON.stringify(["embed_lines"]) && j1.every((j) => j.state === "queued" && j.created === recCreated),
       JSON.stringify({ recCreated, jobs: j1 }),
     );
     const kinds1 = await routeKinds(p1.captureId);
     check("e2 control: the jobs route answers for this capture", Array.isArray(kinds1), String(kinds1));
-    check("e2 GET /captures/:captureId/jobs lists extract only, not embed_lines", JSON.stringify(kinds1) === JSON.stringify(["extract"]), JSON.stringify(kinds1));
+    check("e2 GET /captures/:captureId/jobs lists no job: not embed_lines", JSON.stringify(kinds1) === JSON.stringify([]), JSON.stringify(kinds1));
 
     // ---- e3, e4 ------------------------------------------------------------------
     const t21 = Array.from({ length: 21 }, (_, i) => `${WORDS[1]} line ${i} on the ${WORDS[1]} budget`);
@@ -374,7 +371,7 @@ async function main(): Promise<void> {
     const e6 = (await jobsOf(r6)).find((j) => j.kind === "embed_lines");
     check("e6 four 429s, then an answer: embed_lines is done on attempt 5", e6?.state === "done" && e6.attempts === 5, JSON.stringify(e6));
     check("e6 its window is stored", (await safeWindows(r6)).length === 1, String((await safeWindows(r6)).length));
-    check("e6 the jobs route still lists extract only", JSON.stringify(await routeKinds(p6.captureId)) === JSON.stringify(["extract"]), JSON.stringify(await routeKinds(p6.captureId)));
+    check("e6 the jobs route still lists no job", JSON.stringify(await routeKinds(p6.captureId)) === JSON.stringify([]), JSON.stringify(await routeKinds(p6.captureId)));
 
     // ---- e7 ----------------------------------------------------------------------
     const p7 = await post(payload(linesWith(WORDS[3], 8)));
@@ -429,13 +426,16 @@ async function main(): Promise<void> {
     const pb = await post(payload(linesWith(WORDS[9], 9)));
     const ra = String(pa.json.recordingId);
     const rb = String(pb.json.recordingId);
+    // The other kind still queued: a match. No calendar is connected, so it is
+    // inserted here, after both uploads (created later than either embed_lines).
+    await pool.query(`insert into jobs (account_id, recording_id, kind) values ($1, $2, 'match')`, [fx.accountId, rb]);
     await runToEnd([ra, rb]).catch((e) => check("e9 the jobs settle", false, firstLine(e)));
     const aEmbed = (await jobsOf(ra)).find((j) => j.kind === "embed_lines");
-    const bExtract = (await jobsOf(rb)).find((j) => j.kind === "extract");
+    const bMatch = (await jobsOf(rb)).find((j) => j.kind === "match");
     check(
-      "e9 the second upload's extract starts before the first upload's embed_lines",
-      !!aEmbed?.started && !!bExtract?.started && bExtract.started < aEmbed.started,
-      JSON.stringify({ firstEmbedStarted: aEmbed?.started, secondExtractStarted: bExtract?.started }),
+      "e9 a match on the second upload, queued last, starts before the first upload's embed_lines",
+      !!aEmbed?.started && !!bMatch?.started && bMatch.started < aEmbed.started,
+      JSON.stringify({ firstEmbedStarted: aEmbed?.started, secondMatchStarted: bMatch?.started }),
     );
 
     // ---- e10 ---------------------------------------------------------------------

@@ -77,15 +77,13 @@ export function pushDateRangeConditions(
 
 // Case-insensitive, and refuses rather than silently returning zero rows
 // (SAA-85, the 2026-08-29 finding). The valid list is read from this
-// account's own moments rather than fixed in code: extraction's JSON schema
-// (extract.ts) currently allows only 7 kinds, but the database holds 13 —
-// hand-curated moments (POST /moments, above) take a free-text kind with no
-// enum at all, and older extraction runs used a wider vocabulary. A fixed
-// list sourced from today's extraction schema would reject those as
+// account's own moments rather than fixed in code: the last extraction schema
+// allowed 7 kinds, but the database holds 13 — hand-curated moments (the
+// retired POST /moments) took a free-text kind with no enum at all, and older
+// extraction runs used a wider vocabulary. A fixed list would reject those as
 // "unknown" even though they are real, already-used kinds — exactly the
-// false negative this fix exists to remove. The live list stays correct as
-// either source changes; a fixed list would need to be remembered and
-// updated by hand.
+// false negative this fix exists to remove. No moment is written any more
+// (SAA-370 step 3), so the live list is the stored moments' kinds.
 async function assertKnownKind(ctx: AccessContext, kind: string): Promise<string> {
   const normalized = kind.toLowerCase();
   // Only kinds present in content this member can see: a kind that exists

@@ -100,7 +100,7 @@ export async function startServer(): Promise<(signal: string) => void> {
       .then(async ({ app }) => {
         gate.ready(app);
         console.log("Clipwise app ready");
-        // The worker pulls in extraction, the Anthropic SDK and the database, so it
+        // The worker pulls in the match, the windows and the database, so it
         // is imported here, after the app is ready, and not at the top of this file
         // where it would be loaded before listen(). Once, not awaited: start()
         // picks up whatever a previous process left unfinished. Not at all if a

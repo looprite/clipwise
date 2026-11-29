@@ -20,10 +20,8 @@
 // person already carries the member's name, and the rule would reuse it.
 //
 // attendees.name is left as the answer wrote it. Only people.name is written
-// through normalizeName; names are compared through nameKey. The extraction
-// speaker fingerprint reads attendees.name and is_host and no person id
-// (extract/extract.ts loadSpeakerFingerprint), so linking changes nothing that
-// extraction reads, and queues no re-extract.
+// through normalizeName; names are compared through nameKey. Linking queues no
+// job (extraction, which once read these names, is off since SAA-370 step 3).
 //
 // Concurrency: two captures naming the same new person at once would both find
 // no match and both create. lockNames takes a transaction-scoped advisory lock
