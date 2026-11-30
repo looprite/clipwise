@@ -483,6 +483,10 @@ const CASES = [
         /item === 'read-notice'\) \{\s*items\.push\(\{ label: 'Read the recording notice…', click: \(\) => showSetupWindow\('reread'\) \}\);/.test(SRC)],
     ['reread: an agreed install opens the notice window only when it is asked to reread it', () =>
         /if \(noticeOnly && mode !== 'reread' && consent\.isAcknowledged\(SUPPORT_DIR\)\) return;/.test(fnBody('showSetupWindow'))],
+    ['notice: a notice-only window (accept or reread) is titled "Recording notice", first-run setup "Set up Clipwise", and setup.html\'s <title> does not replace it', () => {
+        const body = fnBody('showSetupWindow');
+        return body.includes("title: noticeOnly ? 'Recording notice' : 'Set up Clipwise',")
+            && body.includes("win.on('page-title-updated', (e) => e.preventDefault());"); }],
     ['reread: the page hides "Not now", and its button closes the window without sending an acknowledgement', () => {
         const page = readOr('setup-page.js');
         return /rereading/.test(fnBody('setupView')) && /v\.rereading/.test(page)

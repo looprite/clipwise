@@ -24,9 +24,9 @@ A transcript you save or export is your own copy. Deleting the call in Clipwise 
 
 ## What goes to the team server, and who can see it
 
-The server receives each call’s transcript and the names of the people on it. It does not receive the audio. Calls that reached the server before November 29, 2026 also had moments pulled from them, and those moments stay readable.
+The server receives each call’s transcript and the names of the people on it. It does not receive the audio.
 
-Transcripts, and the moments from earlier calls, are stored encrypted on the team server. The search data made from them is not encrypted, but it holds no text.
+Transcripts are stored encrypted on the team server. The search data made from them is not encrypted, but it holds no text.
 
 A call is private to you by default. Teammates see it only if you share it with the team.
 
@@ -42,34 +42,23 @@ Every voice print, yours included, stays on this Mac and is never uploaded. You 
 
 Some locations require the other person’s consent. That’s up to you.
 
-## When someone else speaks into your mic
-
-If someone in the room with you spoke on the call through your microphone, tick the box saying so in the window after the call.
-
-When the box is ticked, nothing on your microphone for that call is credited to you, and Clipwise doesn’t try to work out who else spoke. Those lines show as Unattributed. If Recognize voices is on, your voice print stays as it is; this call just doesn’t add to it.
-
-If you don’t tick the box, Clipwise assumes you were alone.
-
 ## Who else processes your calls
 
-Two outside services handle text from your calls. Neither receives audio.
-
-- Anthropic: until November 29, 2026, the server sent each transcript to Claude to pull out moments. It no longer does. Claude now sees a call only when a member asks about it in Claude.
-- Voyage: the server sends the words of each transcript, a few lines at a time, and the words of your searches, so calls can be searched by meaning. It does not send who spoke each line or when.
-
-Anthropic deletes what it receives within 30 days and does not train on it. If its safety systems flag something as breaking its usage policy, it keeps that content for up to 2 years and the related safety scores for up to 7. It also keeps content longer if the law requires it.
+One outside service, Voyage, handles text from your calls. The server sends it the words of each transcript and of your searches, so calls can be searched by meaning. It does not send audio, or who spoke each line or when.
 
 Voyage deletes what it receives after processing and does not train on it.
 
+When anyone on the team asks Claude about a call they can see, Claude reads it under that person’s own agreement with Anthropic.
+
 ## Deleting a call
 
-Moving a call to the trash hides it but keeps it, so you can bring it back. Deleting it removes the audio from your Mac, and the transcript and everything made from it (its search data, and moments from earlier calls) from the team server.
+Moving a call to the trash hides it but keeps it, so you can bring it back. Deleting it removes the audio from your Mac, and the transcript and everything made from it from the team server.
 
 Some copies outlive a delete:
 
 - your own Mac backups, until they roll over;
 - the server’s database backups, for up to 14 days;
-- anything Anthropic or Voyage keeps under their terms;
+- anything Voyage keeps under its terms;
 - any transcript you saved or exported yourself, and Clipwise’s own logs on your Mac.
 
 ## Signing out, being removed, and a lost Mac

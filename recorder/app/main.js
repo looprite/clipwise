@@ -5118,7 +5118,7 @@ function showSetupWindow(mode = 'launch') {
             // The notice alone stays on top, as it always has. Setup does not:
             // the browser's sign-in page and macOS's prompts have to come in front.
             alwaysOnTop: noticeOnly,
-            title: noticeOnly ? 'Before you record' : 'Set up Clipwise',
+            title: noticeOnly ? 'Recording notice' : 'Set up Clipwise',
             webPreferences: windowPreferences('setup-preload.js'),
         });
     } catch (err) {
@@ -5145,6 +5145,8 @@ function showSetupWindow(mode = 'launch') {
         });
     }
     console.error(`[clipwise-recorder] setup: window opened (${noticeOnly ? 'notice only' : `setup, at "${setupView().screen}"`}, as "${mode}")`);
+    // Keeps the title set above: setup.html's <title> would replace it.
+    win.on('page-title-updated', (e) => e.preventDefault());
     win.once('ready-to-show', () => {
         win.show();
         // An accessory app's window opens behind whatever is in front.
