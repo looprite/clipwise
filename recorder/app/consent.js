@@ -28,11 +28,15 @@ const path = require('path');
 // Version 3 (2026-11-11): the Voices section says some locations require the
 // other person's consent, and that a shared-mic call leaves your print as it is
 // only if Recognize voices is on. Its short notice is v2's, word for word.
-const STATEMENT_VERSION = 3;
+// Version 4 (2026-11-30): the server no longer sends calls to Anthropic or
+// makes moments (those made before 2026-11-29 stay readable), and Voyage gets
+// transcript text, not only moments (SAA-381). Its short notice is v3's, word
+// for word.
+const STATEMENT_VERSION = 4;
 // The day each version was published, for the admin's "Who accepted the
 // notice" heading (team-notice.js, SAA-285). Raising STATEMENT_VERSION means
 // adding its day here; check-consent.js fails without it.
-const NOTICE_UPDATED = { 2: '2026-11-10', 3: '2026-11-11' };
+const NOTICE_UPDATED = { 2: '2026-11-10', 3: '2026-11-11', 4: '2026-11-30' };
 
 // Single line, plain ASCII, on purpose. A line break in a pasted chat message
 // can send it in two pieces, and a curly quote or a dash is the kind of

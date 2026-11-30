@@ -304,8 +304,11 @@ const CASES = [
         const doc = consent.readConsent(d);
         return doc.version === consent.STATEMENT_VERSION && doc.acknowledged_at === '2026-11-09T12:00:00.000Z'
             && JSON.stringify(consent.noticeReport(d)) === JSON.stringify({ version: consent.STATEMENT_VERSION, acknowledgedAt: '2026-11-09T12:00:00.000Z' }); })],
-    ['notice v3: the admin window heading for this build reads "Current notice: updated Nov 11, 2026"', () =>
+    ['notice v4: the admin window heading for this build reads "Current notice: updated Nov 30, 2026"', () =>
         teamNotice && teamNotice.formatTeamNotice([], consent.STATEMENT_VERSION, consent.NOTICE_UPDATED && consent.NOTICE_UPDATED[consent.STATEMENT_VERSION]).heading
+            === 'Current notice: updated Nov 30, 2026'],
+    ['notice v3: the admin window heading for v3 still reads "Current notice: updated Nov 11, 2026"', () =>
+        teamNotice && teamNotice.formatTeamNotice([], 3, consent.NOTICE_UPDATED && consent.NOTICE_UPDATED[3]).heading
             === 'Current notice: updated Nov 11, 2026'],
     ['notice: this build\'s version has a published day (consent.js NOTICE_UPDATED), a real YYYY-MM-DD', () =>
         !!consent.NOTICE_UPDATED && /^\d{4}-\d{2}-\d{2}$/.test(consent.NOTICE_UPDATED[consent.STATEMENT_VERSION] || '')
@@ -313,8 +316,10 @@ const CASES = [
     // Notice v3 (decided 2026-11-11): v2 with two changes in its voice
     // sections, and v2's short notice word for word. Old files stay as the
     // record, byte for byte (SHA-256 at 42de118).
-    ['notice v3: the current version is 3, published 2026-11-11', () =>
-        consent.STATEMENT_VERSION === 3 && !!consent.NOTICE_UPDATED && consent.NOTICE_UPDATED[3] === '2026-11-11'],
+    ['notice v3: version 3 was published 2026-11-11', () =>
+        !!consent.NOTICE_UPDATED && consent.NOTICE_UPDATED[3] === '2026-11-11'],
+    ['notice v4: the current version is 4, published 2026-11-30', () =>
+        consent.STATEMENT_VERSION === 4 && !!consent.NOTICE_UPDATED && consent.NOTICE_UPDATED[4] === '2026-11-30'],
     ['notice v3: readNotice(3) is readNotice(2) block for block, except a paragraph added at the end of Voices and one sentence of the shared-mic paragraph changed', () => {
         const v2 = consent.readNotice(2);
         const v3 = consent.readNotice(3);
@@ -335,15 +340,26 @@ const CASES = [
         const texts = [n.title, ...n.blocks.flatMap((b) => (b.tag === 'ul' ? b.items : [b.text]))];
         return consent.noticeAgreeable(n) && n.blocks.every((b) => ['h2', 'ul', 'p'].includes(b.tag))
             && texts.every((t) => typeof t === 'string' && t.length > 0 && !/['"<>]/.test(t) && !/^(## |- )/.test(t)); }],
-    ['notice v3: the short notice, readNotice(3, ack), is v2\'s word for word, and is what the acknowledgement window gets', () =>
+    ['notice v4: every block is one the page draws, it can be agreed to, and no markup, straight quote or leftover "## "/"- " is in its text', () => {
+        const n = consent.readNotice(4);
+        const texts = [n.title, ...n.blocks.flatMap((b) => (b.tag === 'ul' ? b.items : [b.text]))];
+        return consent.noticeAgreeable(n) && n.blocks.every((b) => ['h2', 'ul', 'p'].includes(b.tag))
+            && texts.every((t) => typeof t === 'string' && t.length > 0 && !/['"<>]/.test(t) && !/^(## |- )/.test(t)); }],
+    ['notice v3: the short notice, readNotice(3, ack), is v2\'s word for word', () =>
         JSON.stringify(consent.readNotice(3, consent.NOTICE_DIR, 'ack').blocks) === JSON.stringify(consent.readNotice(2, consent.NOTICE_DIR, 'ack').blocks)
         && consent.readNotice(3, consent.NOTICE_DIR, 'ack').title === APPROVED_NOTICE_V2_ACK.title
-        && consent.readNotice(consent.STATEMENT_VERSION, consent.NOTICE_DIR, 'ack').version === 3],
-    ['notice v3: the v1 and v2 files, full and short, are byte for byte as at 42de118', () => {
+        && consent.readNotice(3, consent.NOTICE_DIR, 'ack').version === 3],
+    ['notice v4: the short notice, readNotice(4, ack), is v3\'s word for word, and is what the acknowledgement window gets', () =>
+        JSON.stringify(consent.readNotice(4, consent.NOTICE_DIR, 'ack').blocks) === JSON.stringify(consent.readNotice(3, consent.NOTICE_DIR, 'ack').blocks)
+        && consent.readNotice(4, consent.NOTICE_DIR, 'ack').title === APPROVED_NOTICE_V2_ACK.title
+        && consent.readNotice(consent.STATEMENT_VERSION, consent.NOTICE_DIR, 'ack').version === 4],
+    ['notice v4: the v1 and v2 files (as at 42de118) and the v3 files (as at 771d05d), full and short, are byte for byte unchanged', () => {
         const sha = (f) => require('crypto').createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'notice', f))).digest('hex');
         return sha('recording-notice-v1.txt') === '9871a369ce121fd95f379b62f1eeaf9bdfd345a88364e9d77d114bc9f5ac872f'
             && sha('recording-notice-v2.txt') === 'bb7909c7c0ba34ac5d054d5158b85ba30eb51fe11a2cd2a87a2cca3a253841a1'
-            && sha('recording-notice-v2-ack.txt') === 'c4711e5daefe664360614ca7b6d3a029007f87d38bb03a92610fad0715e5c0de'; }],
+            && sha('recording-notice-v2-ack.txt') === 'c4711e5daefe664360614ca7b6d3a029007f87d38bb03a92610fad0715e5c0de'
+            && sha('recording-notice-v3.txt') === '0b69ee6ff40aaa70a7a60b24fda38026aa6e10c593ab8ceb0e761579a44024e0'
+            && sha('recording-notice-v3-ack.txt') === 'c4711e5daefe664360614ca7b6d3a029007f87d38bb03a92610fad0715e5c0de'; }],
     ['notice v3: a Mac that agreed to v2 is asked again: not agreed to, no stamp, no report, the tray offers the notice, and a finished setup opens the notice alone', () => withDir(d => {
         put(d, good(2));
         setup.recordSetupCompleted(d);

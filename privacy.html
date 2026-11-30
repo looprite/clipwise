@@ -425,7 +425,7 @@
 <main class="legal">
 <h1>Privacy Policy</h1>
 
-<p><strong>Effective November 12, 2026</strong></p>
+<p><strong>Effective November 30, 2026</strong></p>
 
 <h2>Who we are and what this covers</h2>
 
@@ -437,8 +437,8 @@
 
 <ul>
 <li><strong>On your Mac:</strong> Clipwise records call audio and turns it into a transcript on your Mac. No bot joins your call, and no transcription service hears it. Voice prints, if you turn them on, never leave your Mac.</li>
-<li><strong>On your team's hosted instance:</strong> the transcript, the moments extracted from it (decisions, commitments, questions), the call's title, time and attendees, and your account details. Call text is encrypted where it's stored. Call audio is never uploaded; it stays on your Mac.</li>
-<li><strong>Shared with a few service providers, only to run Clipwise:</strong> Anthropic reads call text to extract moments, and Voyage AI turns it into search data. Neither may train on it.</li>
+<li><strong>On your team's hosted instance:</strong> the transcript and the search data made from it, the call's title, time and attendees, and your account details, plus any moments extracted before November 29, 2026 (decisions, commitments, questions). Call text is encrypted where it's stored; the search data holds no text and is not encrypted. Call audio is never uploaded; it stays on your Mac.</li>
+<li><strong>Shared with a service provider, only to run Clipwise:</strong> Voyage AI turns transcript text and searches into search data, and may not train on it. Until November 29, 2026, Anthropic also read call text to extract moments, and may not train on it either.</li>
 <li><strong>Never:</strong> we don't sell your data, show you ads, or use your calls to train AI models.</li>
 </ul>
 
@@ -448,7 +448,7 @@
 <thead><tr><th>Where it comes from</th><th>What</th><th>Where it's kept</th></tr></thead>
 <tbody>
 <tr><td>The Mac app</td><td>Call audio from your microphone and your computer's sound output, during calls you record</td><td>Your Mac only; audio is never uploaded</td></tr>
-<tr><td>The Mac app</td><td>The transcript, and the moments extracted from it</td><td>Your Mac and your team's instance</td></tr>
+<tr><td>The Mac app</td><td>The transcript (and, for calls before November 29, 2026, the moments extracted from it)</td><td>Your Mac and your team's instance</td></tr>
 <tr><td>The Mac app</td><td>Who was on the call, as you confirm it, and whether a call is personal or work</td><td>Your team's instance</td></tr>
 <tr><td>The Mac app</td><td>Voice prints, only if you turn on Recognize voices</td><td>Your Mac only</td></tr>
 <tr><td>The Mac app</td><td>Diagnostic logs: app version, errors, and timings, with no call content</td><td>Your Mac only; the app sends no logs or crash reports</td></tr>
@@ -459,14 +459,14 @@
 </tbody>
 </table></div>
 
-<p>When you use Clipwise in Claude, Claude reads your team's moments and transcripts through the connection you set up. That use is covered by your agreement with Anthropic for Claude, not by this policy.</p>
+<p>When you use Clipwise in Claude, Claude reads your team's transcripts, and moments from earlier calls, through the connection you set up. That use is covered by your agreement with Anthropic for Claude, not by this policy.</p>
 
 <h2>How we use it, and what we never do</h2>
 
 <p>We use what we collect only to run Clipwise for you and your team:</p>
 
 <ul>
-<li>extract moments from your calls, and make them searchable;</li>
+<li>make your calls' transcripts searchable, by word and by meaning, and keep moments extracted before November 29, 2026 readable;</li>
 <li>show you and your teammates the calls you're allowed to see, in Claude and in the app;</li>
 <li>name your recordings from your calendar;</li>
 <li>keep the service secure, and fix problems you report.</li>
@@ -497,7 +497,7 @@
 <li><strong>What we read:</strong> your name and email address, and for meetings around the time you record: their title, time and invitees. We keep the matching meeting's title and its invitees' names, email addresses and replies; the rest is used only to find the match.</li>
 <li><strong>What we do with it:</strong> sign you in, and name each recording and its attendees from the matching meeting.</li>
 <li><strong>What we don't do:</strong> change your calendar, read events unrelated to your recordings, sell Google data, use it for ads, or use it to train AI models. People at Clipwise don't read it, except with your permission, for security, or where the law requires.</li>
-<li><strong>Who else receives it:</strong> only the service providers below, to run Clipwise. Meeting titles stay on your team's instance. The names you confirm as a call's attendees are sent to Anthropic with the transcript, so moments credit the right person.</li>
+<li><strong>Who else receives it:</strong> only the service providers below, to run Clipwise. Meeting titles and the names you confirm as a call's attendees stay on your team's instance.</li>
 </ul>
 
 <p>Clipwise's use and transfer of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
@@ -513,8 +513,8 @@
 <tbody>
 <tr><td>Fly.io</td><td>Runs your team's hosted instance</td><td>Everything stored on the instance, while it runs</td></tr>
 <tr><td>Neon</td><td>Hosts the instance's database</td><td>Stored data; call text arrives already encrypted</td></tr>
-<tr><td>Anthropic</td><td>Extracts moments from transcripts</td><td>Transcript text and the names of the call's attendees</td></tr>
-<tr><td>Voyage AI</td><td>Turns moments and searches into search data</td><td>Moment and search text; may not train on it</td></tr>
+<tr><td>Anthropic</td><td>Extracted moments from transcripts until November 29, 2026; no longer does</td><td>Until then, transcript text and the names of the call's attendees</td></tr>
+<tr><td>Voyage AI</td><td>Turns transcripts and searches into search data</td><td>Transcript text, a few lines at a time and without who spoke each line or when, and search text (before November 29, 2026, also moment titles and summaries); may not train on it</td></tr>
 <tr><td>Google</td><td>Sign-in and read-only calendar access</td><td>Your sign-in; returns your calendar data to us</td></tr>
 <tr><td>Cloudflare</td><td>Hosts the website and its DNS</td><td>Ordinary request data</td></tr>
 <tr><td>GitHub and update.electronjs.org</td><td>App downloads and update checks</td><td>Your IP address and app version</td></tr>
@@ -535,7 +535,7 @@
 
 <ul>
 <li><strong>In transit:</strong> everything between your Mac, your team's instance and our providers travels encrypted.</li>
-<li><strong>At rest:</strong> call text on a hosted instance (transcripts, moment titles and summaries, recording titles) is encrypted with a key kept apart from the database. Names and the details used to filter searches are not encrypted.</li>
+<li><strong>At rest:</strong> call text on a hosted instance (transcripts, recording titles, and moment titles and summaries from earlier calls) is encrypted with a key kept apart from the database. Names, the details used to filter searches, and the search data (which holds no text) are not encrypted.</li>
 <li><strong>Where:</strong> hosted instances and their databases run in the United States.</li>
 <li><strong>How long:</strong> your calls stay until you delete them. A call you delete goes to the trash; deleting it from the trash removes it from your team's instance. Database backups keep it for up to 14 days after that.</li>
 <li><strong>On your Mac:</strong> recordings and voice prints stay until you delete them or remove the app's data.</li>
