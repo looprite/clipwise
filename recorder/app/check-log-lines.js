@@ -153,14 +153,45 @@ function consoleCalls(src) {
 const CONTENT = /\$\{[^}]*\b(title|body|selfName|names|filePath)\b(?!\.error)[^}]*\}|\$\{[^}]*\bdoc\.voices\b[^}]*\}|console\.(error|log)\(\s*(title|body|selfName|names|filePath)\s*[,)]/;
 const leaking = consoleCalls(SRC).filter((c) => CONTENT.test(c.text));
 
-// Every notify( call site in main.js: its first argument.
-const notifySites = [];
-SRC.split('\n').forEach((l, i) => {
-    if (/^\s*\/\//.test(l) || /^function notify\(/.test(l)) return;
-    const m = /(^|[^\w.])notify\(([^,]*)/.exec(l);
-    if (m) notifySites.push({ line: i + 1, first: m[2].trim() });
-});
-const unkinded = notifySites.filter((s) => !/^'[a-z][a-z-]*'$/.test(s.first));
+// Every notify( call site in main.js: its first argument. A function that hands
+// its own first parameter on as the kind (notifyDenied(kind, denied), SAA-271
+// edge 1) is a wrapper: that one site is not counted, and the wrapper's own
+// call sites are, so the kind is still a fixed word where it is chosen.
+function kindSites(src) {
+    const lines = src.split('\n');
+    const fnAt = [];
+    let cur = null;
+    lines.forEach((l, i) => {
+        const f = /^(?:async )?function (\w+)\(\s*(\w+)?/.exec(l);
+        if (f) cur = { name: f[1], first: f[2] || null };
+        fnAt[i] = cur;
+    });
+    const sitesOf = (name) => {
+        const call = new RegExp(`(^|[^\\w.])${name}\\(([^,)]*)`);
+        const decl = new RegExp(`^(?:async )?function ${name}\\(`);
+        const out = [];
+        lines.forEach((l, i) => {
+            if (/^\s*\/\//.test(l) || decl.test(l)) return;
+            const m = call.exec(l);
+            if (m) out.push({ line: i + 1, first: m[2].trim(), fn: fnAt[i] });
+        });
+        return out;
+    };
+    const wrappers = new Set();
+    const sites = [];
+    for (const s of sitesOf('notify')) {
+        if (s.fn && s.fn.first && s.first === s.fn.first) wrappers.add(s.fn.name);
+        else sites.push(s);
+    }
+    for (const w of wrappers) sites.push(...sitesOf(w));
+    return { sites, wrappers: [...wrappers], unkinded: sites.filter((s) => !/^'[a-z][a-z-]*'$/.test(s.first)) };
+}
+const { sites: notifySites, wrappers: notifyWrappers, unkinded } = kindSites(SRC);
+// Controls, on copies: a wrapper call with a variable kind, and a plain notify()
+// with one, are each caught. The control plants its own wrapper, so it holds
+// for a source without notifyDenied too (CLIPWISE_CHECK_SOURCE).
+const plantedWrapper = kindSites(`${SRC}\nfunction plantedWrap(kind, x) {\n    notify(kind, 'a', x);\n}\nfunction plantedCaller() {\n    plantedWrap(someKind, 1);\n}\n`);
+const plantedPlain = kindSites(`${SRC}\nfunction plantedCaller() {\n    notify(title, 'x', 'y');\n}\n`);
 
 const CASES = [
     ['control: grep finds the name, the guest and the title in the fixture', () =>
@@ -175,8 +206,8 @@ const CASES = [
         NEEDLES.every((n) => grepCount(n, oldLog) > 0)],
     ['main.js (text): no console line interpolates title, body, selfName, names, doc.voices or filePath', () =>
         leaking.length === 0],
-    ['main.js (text): every notify() call site passes a fixed kind first', () =>
-        notifySites.length > 0 && unkinded.length === 0],
+    ['main.js (text): every notify() call site passes a fixed kind first (a wrapper\'s own call sites in its place)', () =>
+        notifySites.length > 0 && unkinded.length === 0 && JSON.stringify(notifyWrappers) === JSON.stringify(['notifyDenied'])],
     ['build-app.sh (text): copies log-lines.js into the bundle (main.js requires it)', () =>
         BUILD.includes('cp "$APP_SRC/log-lines.js" "$C/Resources/app/log-lines.js"')],
     ['SAA-221: the day log, with the calendar-preview and invitee-names lines, holds no @ (fixture holds the address)', () =>
@@ -225,6 +256,10 @@ const CASES = [
         const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
         return same(L.PANEL_CLOSE_REASONS, P.closeReasons()) && same(L.PANEL_KINDS, Object.keys(P.KINDS));
     }],
+    // Case 7's control (SAA-271 edge 1 made notifyDenied a wrapper; case 7
+    // follows it to its call sites).
+    ['control: case 7\'s reading catches a variable kind planted at a wrapper call and at a notify() call, in copies of main.js', () =>
+        plantedWrapper.unkinded.some((s) => s.first === 'someKind') && plantedPlain.unkinded.some((s) => s.first === 'title')],
 ];
 let panelLog = null;
 
