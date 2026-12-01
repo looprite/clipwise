@@ -66,6 +66,75 @@ const OFFLINE = { searched: false, results: [] };
     check('p: the title is trimmed', p.title === 'Weekly sync', JSON.stringify(p));
 }
 
+// --- s: the preview's request and what is kept of its reply (SAA-260 step 5) --
+{
+    const START = '2026-11-30T15:00:40.000Z';
+    const track = (duration_s) => ({ track: 'mic', duration_s });
+    checkFn('s: the request carries the start and the longest track\'s duration_s as durationSec', () => {
+        const b = ia.calendarPreviewBody({ started_at: START, tracks: [track(1799.5), track(1800)] });
+        return [JSON.stringify(b) === JSON.stringify({ startedAt: START, durationSec: 1800 }), JSON.stringify(b)];
+    });
+    checkFn('s: control: with no usable duration (no tracks, 0, null) there is no durationSec key, and the start still goes', () => {
+        const bs = [
+            ia.calendarPreviewBody({ started_at: START }),
+            ia.calendarPreviewBody({ started_at: START, tracks: [track(0), track(null), { track: 'system' }] }),
+        ];
+        return [bs.every((b) => JSON.stringify(b) === JSON.stringify({ startedAt: START })), JSON.stringify(bs)];
+    });
+    checkFn('s: no start is no request', () => {
+        const bs = [ia.calendarPreviewBody({ tracks: [track(60)] }), ia.calendarPreviewBody(null), ia.calendarPreviewBody({ started_at: '' })];
+        return [bs.every((b) => b === null), JSON.stringify(bs)];
+    });
+    checkFn('s: a reply with no match is kept as event_id null; a match with an eventId as that id', () => {
+        const none = ia.calendarPreviewRecordFrom({ matched: false, title: null, named: [], unnamed: [], eventId: null });
+        const hit = ia.calendarPreviewRecordFrom({ matched: true, title: 'x', named: [], unnamed: [], eventId: 'evt-1' });
+        return [JSON.stringify(none) === '{"event_id":null}' && JSON.stringify(hit) === '{"event_id":"evt-1"}', JSON.stringify({ none, hit })];
+    });
+    checkFn('s: a match with no eventId (a server from before step 5), an empty one, one over 1024 characters, or no reply body keeps nothing', () => {
+        const rs = [
+            ia.calendarPreviewRecordFrom({ matched: true, title: 'x', named: [], unnamed: [] }),
+            ia.calendarPreviewRecordFrom({ matched: true, eventId: '' }),
+            ia.calendarPreviewRecordFrom({ matched: true, eventId: 'e'.repeat(1025) }),
+            ia.calendarPreviewRecordFrom({ matched: true, eventId: 7 }),
+            ia.calendarPreviewRecordFrom(null),
+            ia.calendarPreviewRecordFrom({ error: 'invalid_request' }),
+        ];
+        return [rs.every((r) => r === null), JSON.stringify(rs.map((r) => r && Object.keys(r)))];
+    });
+    checkFn('s: control: an id of exactly 1024 characters is kept', () => {
+        const r = ia.calendarPreviewRecordFrom({ matched: true, eventId: 'e'.repeat(1024) });
+        return [!!r && r.event_id.length === 1024, JSON.stringify(r && r.event_id.length)];
+    });
+    checkFn('s: written to calendar-preview-<stem>.json as { event_id } and nothing else, no temporary file left', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-calendar-prefill-s-'));
+        const stem = '2026-11-30T15-00-40Z';
+        const written = store.writeCalendarPreview(dir, stem, { event_id: 'evt-1' });
+        const names = fs.readdirSync(dir);
+        const doc = JSON.parse(fs.readFileSync(written, 'utf8'));
+        return [path.basename(written) === `calendar-preview-${stem}.json` && JSON.stringify(names) === JSON.stringify([`calendar-preview-${stem}.json`])
+            && JSON.stringify(doc) === '{"event_id":"evt-1"}', JSON.stringify({ names, doc })];
+    });
+    // main.js as text: the request is calendarPreviewBody's body, and a 200 reply
+    // is kept before the late and window checks can return.
+    const mainText = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+    const fnText = (src) => {
+        const i = src.indexOf('function requestCalendarPreview(');
+        const j = src.indexOf('\nfunction ', i + 1);
+        return i < 0 ? '' : src.slice(i, j < 0 ? undefined : j);
+    };
+    const shape = (fn) => ({
+        bodyFromHelper: /calendarPreviewBody\(/.test(fn) && /'\/captures\/calendar-preview', body\)/.test(fn),
+        noBareStart: !/'\/captures\/calendar-preview', \{ startedAt \}\)/.test(fn),
+        keptBeforeLate: fn.indexOf('writeCalendarPreview(') > 0 && fn.indexOf('writeCalendarPreview(') < fn.indexOf("line('late')"),
+    });
+    const s = shape(fnText(mainText));
+    check('s: main.js asks with calendarPreviewBody\'s body (not { startedAt } alone), and keeps a 200 reply before the late check returns',
+        s.bodyFromHelper && s.noBareStart && s.keptBeforeLate, JSON.stringify(s));
+    const planted = shape(fnText(mainText
+        .replace("'/captures/calendar-preview', body)", "'/captures/calendar-preview', { startedAt })")));
+    check('s: control: the same reading finds the old request planted in a copy', !planted.bodyFromHelper && !planted.noBareStart, JSON.stringify(planted));
+}
+
 // --- c: invitees as chips (SAA-260 step 4) -----------------------------------
 checkFn('c: invitees arrive as chips tagged "invited": a named one by name, one with only an address by its address', () => {
     const f = field();

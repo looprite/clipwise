@@ -57,6 +57,18 @@ function readInviteeNames(dir, stem) {
     }
 }
 
+// What the calendar preview at stop found (SAA-260 step 5), as
+// identity-rules.js calendarPreviewRecordFrom shapes it: { event_id }, an id or
+// null. capture-payload.js sends it as calendarPreview. An event id only, never
+// a title, name or address. Written whole or not at all, as writeAnswer.
+function writeCalendarPreview(dir, stem, record) {
+    const finalPath = path.join(dir, `calendar-preview-${stem}.json`);
+    const tmpPath = `${finalPath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(record) + '\n');
+    fs.renameSync(tmpPath, finalPath);
+    return finalPath;
+}
+
 // --- step 1 deferred: "Later" (SAA-197) -------------------------------------
 //
 // Closing the prompt's window without Save or Skip is Later, not Skip — the
@@ -301,6 +313,7 @@ module.exports = {
     readAnswer,
     writeInviteeNames,
     readInviteeNames,
+    writeCalendarPreview,
     writeLaterMarker,
     readLaterMarker,
     deleteLaterMarker,

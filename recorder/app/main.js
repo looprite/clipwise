@@ -21,11 +21,11 @@ const path = require('path');
 const {
     IDENTITY_WINDOW, contentHeightFor, selfNameFrom,
     buildAnswerDoc, answerChanged, answerForPage, namingDataForPage, correctsFor,
-    CALENDAR_PREVIEW_WAIT_MS, calendarPrefillFrom, buildInviteeNamesDoc,
+    CALENDAR_PREVIEW_WAIT_MS, calendarPrefillFrom, calendarPreviewBody, calendarPreviewRecordFrom, buildInviteeNamesDoc,
     buildVoiceNamesDoc, assignVoice,
 } = require('./identity-rules.js');
 const {
-    writeAnswer, readAnswer, writeInviteeNames,
+    writeAnswer, readAnswer, writeInviteeNames, writeCalendarPreview,
     writeLaterMarker, readLaterMarker, deleteLaterMarker,
     recentPendingIdentityStems,
     writeVoiceNamesAnswer, readNamingData, recentPendingVoiceNamingStems,
@@ -4540,20 +4540,35 @@ function promptForIdentity(capture) {
 // CALENDAR_PREVIEW_WAIT_MS of the request and the capture's window has not
 // closed meanwhile; the page gets it now if it is loaded, or when it loads.
 // The log is the outcome and counts only.
+// The request carries the capture's length (durationSec, SAA-260 step 5), so the
+// server finds the event as its match job will. Any 200 reply, late or not, is
+// kept as calendar-preview-<stem>.json for the upload to carry (the event id,
+// or null for none); no reply, or any other status, keeps nothing, and the
+// capture goes without it.
 function requestCalendarPreview(capture) {
     const server = signedInServer();
-    let startedAt = null;
+    let body = null;
     try {
-        startedAt = JSON.parse(fs.readFileSync(path.join(OUTDIR, `manifest-${capture.stem}.json`), 'utf8')).started_at || null;
+        body = calendarPreviewBody(JSON.parse(fs.readFileSync(path.join(OUTDIR, `manifest-${capture.stem}.json`), 'utf8')));
     } catch {}
-    if (!server || !startedAt) {
+    if (!server || !body) {
         console.error(logLines.calendarPreviewLine(capture.stem, server ? 'no_start_time' : 'not_signed_in'));
         return;
     }
     const askedAt = Date.now();
-    captureServerRequest(server, 'POST', '/captures/calendar-preview', { startedAt }).then((reply) => {
+    captureServerRequest(server, 'POST', '/captures/calendar-preview', body).then((reply) => {
         const ms = Date.now() - askedAt;
         const line = (outcome, prefill) => console.error(logLines.calendarPreviewLine(capture.stem, outcome, ms, prefill));
+        if (reply.status === 200) {
+            const record = calendarPreviewRecordFrom(reply.json);
+            if (record) {
+                try {
+                    writeCalendarPreview(OUTDIR, capture.stem, record);
+                } catch (err) {
+                    console.error(`[clipwise-recorder] calendar-preview ${capture.stem}: could not keep the event — ${err.code || err.name}`);
+                }
+            }
+        }
         if (ms > CALENDAR_PREVIEW_WAIT_MS) return line('late');
         if (reply.status === null) return line('no_reply');
         if (reply.status !== 200) return line(`status_${reply.status}`);

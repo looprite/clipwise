@@ -58,6 +58,16 @@ function buildCapturePayload(outdir, stem) {
     } catch (err) {
         if (err.code !== 'ENOENT') throw err;
     }
+    // What the calendar preview at stop found (SAA-260 step 5), for the match
+    // job's disagreement log: { eventId } with an id or null. No file means no
+    // preview reply, and nothing is sent. It only feeds a log line, so a file
+    // that can't be read is treated as no file and the capture still goes.
+    let calendarPreview;
+    try {
+        const rec = readJson(`calendar-preview-${stem}.json`);
+        const id = rec && rec.event_id;
+        if (id === null || (typeof id === 'string' && id.length > 0 && id.length <= 1024)) calendarPreview = { eventId: id };
+    } catch {}
     // What diarize produced (SAA-227 decisions 1 and 4): each voice's index and
     // total seconds, and each `them` segment's voice by the majority rule. The
     // server decides whether that is a split. Its turn times, clip ranges and
@@ -116,6 +126,7 @@ function buildCapturePayload(outdir, stem) {
         identity,
         voiceNames,
         inviteeNames: Array.isArray(inviteeNames) && inviteeNames.length ? inviteeNames : undefined,
+        calendarPreview,
         voices: diarized ? diarized.voices.map((v) => ({ voiceIndex: v.voiceIndex, totalSeconds: v.totalSeconds })) : undefined,
     };
 }

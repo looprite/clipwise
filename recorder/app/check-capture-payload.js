@@ -166,6 +166,35 @@ function main() {
             const again = JSON.stringify(f.buildCapturePayload(f.outdir, STEM));
             return [had && !has && r.changed === 1 && again === f.text, JSON.stringify({ had, has, r, same: again === f.text })];
         }],
+        // SAA-260 step 5: what the calendar preview found rides with the capture.
+        // Each case writes calendar-preview-<stem>.json, builds, and removes it.
+        ['11. no calendar-preview file: the body has no calendarPreview key (the fixture\'s own body)', () =>
+            [!Object.prototype.hasOwnProperty.call(JSON.parse(f.text), 'calendarPreview'), Object.keys(JSON.parse(f.text)).join(',')]],
+        ['12. a kept event id is sent as calendarPreview { eventId }, and a kept null as { eventId: null }', () => {
+            const file = path.join(f.outdir, `calendar-preview-${STEM}.json`);
+            const sent = [];
+            for (const rec of [{ event_id: 'evt-check-1' }, { event_id: null }]) {
+                fs.writeFileSync(file, JSON.stringify(rec));
+                sent.push(JSON.parse(JSON.stringify(f.buildCapturePayload(f.outdir, STEM))).calendarPreview);
+            }
+            fs.rmSync(file);
+            return [JSON.stringify(sent) === JSON.stringify([{ eventId: 'evt-check-1' }, { eventId: null }]), JSON.stringify(sent)];
+        }],
+        ['13. a file that can\'t be read, or holds anything but an id or null, sends no calendarPreview, and the capture still builds', () => {
+            const file = path.join(f.outdir, `calendar-preview-${STEM}.json`);
+            const got = [];
+            for (const text of ['{not json', JSON.stringify({ event_id: 7 }), JSON.stringify({ event_id: '' }), JSON.stringify({ event_id: 'e'.repeat(1025) }), JSON.stringify({})]) {
+                fs.writeFileSync(file, text);
+                const b = JSON.parse(JSON.stringify(f.buildCapturePayload(f.outdir, STEM)));
+                got.push(Object.prototype.hasOwnProperty.call(b, 'calendarPreview') || b.captureId !== JSON.parse(f.text).captureId);
+            }
+            fs.rmSync(file);
+            return [got.every((x) => x === false), JSON.stringify(got)];
+        }],
+        ['14. control: with the file gone again, the body is the fixture\'s, byte for byte', () => {
+            const again = JSON.stringify(f.buildCapturePayload(f.outdir, STEM));
+            return [again === f.text, again.includes('calendarPreview') ? 'has calendarPreview' : 'differs'];
+        }],
     ];
     for (const [name, fn] of cases) {
         if (!f) { check(name, false, why); continue; }

@@ -217,6 +217,32 @@ function calendarPrefillFrom(json) {
     return { title, named, unnamed };
 }
 
+// The body of POST /captures/calendar-preview (SAA-260 step 5): the capture's
+// start, and its length in seconds when the manifest knows it. The length is the
+// longest track's duration_s, the same number the server's match job reads
+// (pipeline/ready.ts CAPTURE_DURATION_SEC), so the preview applies the same
+// end-before-start rule. null when the manifest has no start.
+function calendarPreviewBody(manifest) {
+    const startedAt = manifest && typeof manifest.started_at === 'string' && manifest.started_at ? manifest.started_at : null;
+    if (!startedAt) return null;
+    const tracks = Array.isArray(manifest.tracks) ? manifest.tracks : [];
+    const secs = Math.max(0, ...tracks.map((t) => (t && Number.isFinite(t.duration_s) ? t.duration_s : 0)));
+    return secs > 0 ? { startedAt, durationSec: secs } : { startedAt };
+}
+
+// What the preview found, kept for the capture to carry to the server (SAA-260
+// step 5): { event_id } with the event's id, or null for no event. null, no
+// record, for a reply that says neither: a server from before step 5 answers
+// matched: true with no eventId, and an id the server would refuse (over 1024
+// characters) is not kept.
+const MAX_EVENT_ID = 1024;
+function calendarPreviewRecordFrom(json) {
+    if (!json || typeof json.matched !== 'boolean') return null;
+    if (json.matched === false) return { event_id: null };
+    const id = json.eventId;
+    return typeof id === 'string' && id.length > 0 && id.length <= MAX_EVENT_ID ? { event_id: id } : null;
+}
+
 const INVITEE_NAMES_VERSION = 1;
 
 // What the member typed for invitees the calendar could not name, for POST
@@ -588,6 +614,8 @@ return {
     correctsFor,
     CALENDAR_PREVIEW_WAIT_MS,
     calendarPrefillFrom,
+    calendarPreviewBody,
+    calendarPreviewRecordFrom,
     isUuid,
     LARGE_CALL_INVITEES,
     peopleField,
