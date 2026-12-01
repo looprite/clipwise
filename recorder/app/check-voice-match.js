@@ -177,6 +177,40 @@ function main() {
         return [l && l.best.id === P_BOB, JSON.stringify(l)];
     });
 
+    // SAA-260 step 5: rankAmong, every print ranked, or only the given people's
+    // (a calendar call's invitees).
+    const P_NONE = '33333333-3333-4333-8333-333333333333'; // invited, no print
+    const profilesOf = () => { const fx = fixture(); return enrolled(fx).matchProfiles(STEM2).people; };
+    add('11. rankAmong with no ids ranks every print best first, and its first two are rank()\'s best and runner-up', () => {
+        const people = profilesOf();
+        const vec = call(ANN, 2);
+        const all = match.rankAmong(vec, people);
+        const r = match.rank(vec, people);
+        return [all.length === 2 && all[0].id === P_ANN && all[0].score >= all[1].score
+            && JSON.stringify(all.slice(0, 2)) === JSON.stringify([r.best, r.runnerUp]), JSON.stringify({ all, r })];
+    });
+    add('12. among invitees only (Bob, and someone with no print), Ann\'s voice ranks Bob first, low, though Ann is best overall', () => {
+        const people = profilesOf();
+        const vec = call(ANN, 2);
+        const among = match.rankAmong(vec, people, [P_BOB, P_NONE]);
+        const all = match.rankAmong(vec, people);
+        return [among.length === 1 && among[0].id === P_BOB && among[0].score < 0.3 && all[0].id === P_ANN, JSON.stringify({ among, all })];
+    });
+    add('13. an empty list of ids ranks nothing; ids with no print rank nothing', () => {
+        const people = profilesOf();
+        const vec = call(ANN, 2);
+        const a = match.rankAmong(vec, people, []);
+        const b = match.rankAmong(vec, people, [P_NONE]);
+        return [a.length === 0 && b.length === 0, JSON.stringify({ a, b })];
+    });
+    add('14. control: the same ids with Ann added rank Ann first, at the score rank() gives her', () => {
+        const people = profilesOf();
+        const vec = call(ANN, 2);
+        const among = match.rankAmong(vec, people, [P_BOB, P_NONE, P_ANN]);
+        const r = match.rank(vec, people);
+        return [among.length === 2 && among[0].id === P_ANN && among[0].score === r.best.score, JSON.stringify(among)];
+    });
+
     for (const [name, fn] of cases) {
         if (!prints || !match) { check(name, false, why); continue; }
         let result;

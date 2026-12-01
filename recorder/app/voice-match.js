@@ -22,14 +22,25 @@ const { cosine } = require('./voice-prints.js');
 
 const round = (x) => (typeof x === 'number' ? Math.round(x * 10000) / 10000 : null);
 
-// Pure: one voice's vector against the profiles -> best and runner-up.
-function rank(vec, people) {
-    const scored = people
+// Pure: one voice's vector against the profiles, every one ranked best first,
+// as [{ id, score }] with scores rounded as the log rounds them. With ids, only
+// those people's prints (SAA-260 step 5: a calendar call's invitees); an id with
+// no print is not in the ranking. A print whose score can't be computed is left
+// out, as rank() always has.
+function rankAmong(vec, people, ids = null) {
+    const allowed = ids ? new Set(ids) : null;
+    return people
+        .filter((p) => !allowed || allowed.has(p.id))
         .map((p) => ({ id: p.id, score: cosine(vec, p.embedding) }))
         .filter((s) => s.score !== null)
-        .sort((a, b) => b.score - a.score);
-    const out = (s) => (s ? { id: s.id, score: round(s.score) } : null);
-    return { best: out(scored[0]), runnerUp: out(scored[1]) };
+        .sort((a, b) => b.score - a.score)
+        .map((s) => ({ id: s.id, score: round(s.score) }));
+}
+
+// Pure: one voice's vector against the profiles -> best and runner-up.
+function rank(vec, people) {
+    const ranked = rankAmong(vec, people);
+    return { best: ranked[0] || null, runnerUp: ranked[1] || null };
 }
 
 // store is voice-prints.js createVoicePrints(...). -> { voices, profiles } or { skipped }.
@@ -58,4 +69,4 @@ function matchCapture(store, outdir, stem, now = () => new Date()) {
     return { voices: lines.length, profiles: people.length };
 }
 
-module.exports = { rank, matchCapture };
+module.exports = { rank, rankAmong, matchCapture };
