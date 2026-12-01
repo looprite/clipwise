@@ -40,6 +40,7 @@ const xor = (buf) => Buffer.from(buf.map((b, i) => b ^ KEY[i % KEY.length]));
 const encrypt = (s) => Buffer.from(xor(Buffer.from(s, 'utf8')).toString('base64'), 'ascii');
 const decrypt = (b) => xor(Buffer.from(b.toString('ascii'), 'base64')).toString('utf8');
 
+const STEM0 = '2026-10-31T09-00-00Z';
 const STEM1 = '2026-10-31T10-00-00Z';
 const STEM2 = '2026-10-31T11-00-00Z';
 const P_ANN = '11111111-1111-4111-8111-111111111111';
@@ -67,16 +68,28 @@ function main() {
     const cases = [];
     const add = (name, fn) => cases.push([name, fn]);
 
-    // Ann and Bob enrolled from one call (STEM1), the member's own print in.
+    // Ann and Bob named on two calls, the member's own print in. Since SAA-275
+    // part 2 a print is kept only from a person's second call (PRINT_AFTER_CALLS
+    // in voice-prints.js): STEM0 is only counted, so their prints hold STEM1's
+    // voices alone. The fixture throws if that is not what happened, so a case
+    // fails on the fixture rather than on a null best.
     const enrolled = (fx) => {
         const vp = prints.createVoicePrints({ supportDir: fx.support, outdir: fx.outdir, encrypt, decrypt });
         vp.enable(prints.STATEMENT_VERSION);
         fx.write(`host-print-${STEM1}.json`, { embedding: SELF });
         vp.ingestHostPrint(STEM1);
-        fx.write(`diarize-${STEM1}.json`, { modelRevision: 'r', voices: [v(1, call(ANN, 1)), v(2, call(BOB, 1))], segments: [] });
-        fx.write(`identity-${STEM1}.json`, { guests: [{ name: 'Ann Example' }, { name: 'Bob Example' }] });
-        fx.write(`voice-names-${STEM1}.json`, { voices: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Bob Example' }] });
-        vp.enrolFromMapping(STEM1, { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_BOB }], them: null });
+        const mapping = { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_BOB }], them: null };
+        const named = (stem, n) => {
+            fx.write(`diarize-${stem}.json`, { modelRevision: 'r', voices: [v(1, call(ANN, n)), v(2, call(BOB, n))], segments: [] });
+            fx.write(`identity-${stem}.json`, { guests: [{ name: 'Ann Example' }, { name: 'Bob Example' }] });
+            fx.write(`voice-names-${stem}.json`, { voices: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Bob Example' }] });
+            return vp.enrolFromMapping(stem, mapping);
+        };
+        const first = named(STEM0, 0);
+        const second = named(STEM1, 1);
+        if (first.deferred !== 2 || second.enrolled !== 2) {
+            throw new Error(`fixture: expected 2 deferred then 2 enrolled, got ${JSON.stringify({ first, second })}`);
+        }
         return vp;
     };
     const matchLines = (vp, stem) => vp.readScoreLines().filter((l) => l.kind === 'match' && l.stem === stem);
