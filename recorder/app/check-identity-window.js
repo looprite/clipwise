@@ -189,7 +189,9 @@ const PEOPLE = [
 const FIXTURES = [
     {
         name: 'group6',
-        preview: { matched: true, title: 'Weekly sync', named: ['Ann Example', 'Bob Sample', 'Dana Lee'], unnamed: ['eve@example.test'] },
+        // eventId (SAA-260 step 5): the one stop fixture whose reply names its
+        // event; the other matched replies have none, as a server before step 5.
+        preview: { matched: true, title: 'Weekly sync', named: ['Ann Example', 'Bob Sample', 'Dana Lee'], unnamed: ['eve@example.test'], eventId: 'evt-check-group6' },
         voices: 'late', talk: [1080, 660], plantEmbedding: true,
         expectNudge: 'shown',
         expectMicOpen: false,
@@ -515,7 +517,7 @@ const TEAM_REPORT = {
 
 // --- the stub server ------------------------------------------------------------
 function startStub() {
-    const state = { offline: false, people: PEOPLE, preview: null, me: { displayName: HOST }, posts: [], requests: [], peopleAsks: [], teamMembers: TEAM_MEMBERS, teamPosts: [] };
+    const state = { offline: false, people: PEOPLE, preview: null, me: { displayName: HOST }, posts: [], requests: [], peopleAsks: [], teamMembers: TEAM_MEMBERS, teamPosts: [], previewBodies: [] };
     const send = (res, status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
     const server = http.createServer((req, res) => {
         let body = '';
@@ -523,6 +525,11 @@ function startStub() {
         req.on('end', () => {
             const url = new URL(req.url, 'http://stub');
             state.requests.push(`${req.method} ${url.pathname}`);
+            // The preview's request body (SAA-260 step 5), kept before the
+            // offline answer so an offline stop's request is seen too.
+            if (req.method === 'POST' && url.pathname === '/captures/calendar-preview') {
+                try { state.previewBodies.push(JSON.parse(body)); } catch { state.previewBodies.push({ unparsed: true }); }
+            }
             if (url.pathname === '/api/auth/oauth2/token') return send(res, 503, { error: 'stub' });
             if (state.offline && url.pathname !== '/captures') return send(res, 503, { error: 'offline' });
             if (req.method === 'GET' && url.pathname === '/captures/me') return send(res, 200, state.me);
@@ -973,6 +980,7 @@ async function runFixture(fx, n, ctx) {
     stub.preview = fx.preview;
     stub.posts = [];
     stub.peopleAsks = [];
+    stub.previewBodies = [];
 
     const port = await freePort();
     let log = '';
@@ -1450,6 +1458,20 @@ async function runFixture(fx, n, ctx) {
         }
         const post = await waitFor(() => stub.posts.find((p) => p.identity) || false, 10000);
         check(t('POST /captures carries the same identity guests'), !!post && JSON.stringify(post.identity.guests) === JSON.stringify(fx.expectGuests), JSON.stringify(post && post.identity));
+        // SAA-260 step 5, on a stop (a reopen asks no preview): main.js's real
+        // request and upload. The fixture manifest's tracks are 1800 s each.
+        if (!fx.open) {
+            const asked = stub.previewBodies;
+            check(t('the stop\'s preview request carries the manifest\'s start and durationSec 1800, and nothing else'),
+                asked.length === 1 && JSON.stringify(asked[0]) === JSON.stringify({ startedAt: '2026-11-01T15:09:12.000Z', durationSec: 1800 }), JSON.stringify(asked));
+            // Offline: the preview got a 503 and nothing was kept. No match:
+            // event_id null. A match naming its event: that id. A match with no
+            // eventId (a server before step 5): nothing kept, nothing sent.
+            const want = fx.offline ? undefined : !fx.preview ? { eventId: null } : fx.preview.eventId ? { eventId: fx.preview.eventId } : undefined;
+            const has = !!post && Object.prototype.hasOwnProperty.call(post, 'calendarPreview');
+            check(t(`POST /captures carries ${want ? `calendarPreview ${JSON.stringify(want)}` : 'no calendarPreview'}`),
+                !!post && (want ? JSON.stringify(post.calendarPreview) === JSON.stringify(want) : !has), JSON.stringify(post && post.calendarPreview));
+        }
         if (fx.expectCorrects) {
             check(t('POST /captures carries the correction (corrects)'), !!post && post.identity.corrects === fx.expectCorrects, JSON.stringify(post && post.identity));
         }
