@@ -87,7 +87,22 @@ function build() {
     const waiting = { embedding: vector(4), seconds: 20 };
     write(`host-print-${LATER}.json`, waiting);
     matchCapture(vp, outdir, STEM);
-    vp.enrolFromMapping(STEM, { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_BOB }], them: null });
+    // Since SAA-275 part 2 a print is kept only from a person's second call
+    // (voice-prints.js PRINT_AFTER_CALLS): Ann and Bob are named on the earlier
+    // call first, which is only counted, and its diarize file is then gone, so
+    // the recordings folder holds this capture's alone. Their prints hold this
+    // capture's voices. The fixture throws if that is not what happened.
+    const mapping = { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_BOB }], them: null };
+    write(`diarize-${EARLIER}.json`, { model: 'fluidaudio-community-1', modelRevision: 'r', voices: [
+        { voiceIndex: 1, sourceLabel: 'S1', totalSeconds: 2, embedding: vector(5), clipRanges: [] },
+        { voiceIndex: 2, sourceLabel: 'S2', totalSeconds: 2, embedding: vector(6), clipRanges: [] },
+    ], segments: [] });
+    const first = vp.enrolFromMapping(EARLIER, mapping);
+    fs.rmSync(path.join(outdir, `diarize-${EARLIER}.json`));
+    const second = vp.enrolFromMapping(STEM, mapping);
+    if (first.deferred !== 2 || second.enrolled !== 2) {
+        throw new Error(`expected 2 deferred then 2 enrolled, got ${JSON.stringify({ first, second })}`);
+    }
 
     const store = vp.load();
     const storeNumbers = longNumbers([
