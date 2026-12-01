@@ -264,6 +264,18 @@ export async function findEvent(
   return { found: true, event: hit.event, offsetMs: hit.offsetMs };
 }
 
+// The preview at stop against this job's event (SAA-260 step 5). Pure.
+//   absent   the capture carried no preview (an older recorder, or none asked)
+//   none     both found no event
+//   same     both found the same event
+//   differs  anything else: different events, or one found an event and the
+//            other none
+export function previewAgreement(hasPreview: boolean, previewEventId: string | null, foundEventId: string | null): "absent" | "none" | "same" | "differs" {
+  if (!hasPreview) return "absent";
+  if (previewEventId === null && foundEventId === null) return "none";
+  return previewEventId === foundEventId ? "same" : "differs";
+}
+
 export type RecordingMatch =
   | { matched: false; reason: "not_connected" | "no_owner" | "no_start_time" | "no_searchable_calendars" | "no_event_in_range" }
   | { matched: true; inviteeCount: number; application: CalendarMatchApplication };
@@ -289,6 +301,9 @@ export async function matchRecording(
       // Stored at POST /captures with the manifest, so known whatever ended_at holds.
       captureDurationSec: sql<number | null>`${CAPTURE_DURATION_SEC}`,
       stem: sql<string | null>`${schema.recordings.metadata}->'capture'->>'stem'`,
+      // What the preview at stop found, as the capture carried it (SAA-260 step 5).
+      hasPreview: sql<boolean>`coalesce(jsonb_typeof(${schema.recordings.metadata}->'calendar_preview') = 'object', false)`,
+      previewEventId: sql<string | null>`${schema.recordings.metadata}->'calendar_preview'->>'event_id'`,
     })
     .from(schema.recordings)
     .where(eq(schema.recordings.id, recordingId));
@@ -324,6 +339,12 @@ export async function matchRecording(
     ? new Date(captureStartedAt.getTime() + recording.captureDurationSec * 1000)
     : recording.endedAt ?? null;
   const result = await findEvent(connection, accessToken, captureStartedAt, captureEndedAt, opts.signal);
+  // The disagreement log (SAA-260 step 5), once the calendar has decided and the
+  // job's writes are done (a job that lost its lease logs nothing, so a retry
+  // does not count twice): did the preview at stop find the event this job
+  // found? Ids only.
+  const logPreview = (found: string | null) =>
+    console.log(`calendar-match: preview=${previewAgreement(recording.hasPreview, recording.previewEventId, found)} recording=${recordingId}`);
   if (!result.found) {
     if (result.reason === "no_searchable_calendars") return { matched: false, reason: "no_searchable_calendars" };
     if (result.calendarErrors.length === result.searched) {
@@ -333,6 +354,7 @@ export async function matchRecording(
     // match stored no longer holds (SAA-331). Only this branch clears it; the
     // ones above did not reach the calendar, so they leave what is stored.
     await fenced((tx) => clearCalendarOccurrence(tx, recordingId));
+    logPreview(null);
     return { matched: false, reason: "no_event_in_range" };
   }
 
@@ -370,6 +392,7 @@ export async function matchRecording(
   const application = await fenced((tx) =>
     applyCalendarMatch(tx, recording.accountId, recordingId, recording.stem ?? "", match),
   );
+  logPreview(event.id);
 
   return { matched: true, inviteeCount: invitees.length, application };
 }

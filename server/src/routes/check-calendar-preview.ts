@@ -50,6 +50,11 @@
 //       durationSec matches on start alone. Parity: on three captures where the
 //       threshold (both edges) and the end-before-start rule decide, the
 //       preview's eventId is the event matchRecording stores
+//   e   (SAA-260 step 5) the disagreement log: a capture sent with the
+//       preview's eventId stores it, and the match job logs
+//       calendar-match: preview=same|differs|none|absent recording=<id>, each
+//       outcome made once, the line ids only. Control: the line pattern refuses
+//       one carrying an event id
 //   l   the route's log lines (calendar-preview, invitee-names and, since
 //       SAA-260 step 2, attendee-people, at least one of each) carry no @, no
 //       title and no name. Control: the same scan finds each planted in a copy
@@ -80,7 +85,7 @@ const serverLines: string[] = [];
 const realLog = console.log.bind(console);
 console.log = (...args: unknown[]) => {
   const line = args.map(String).join(" ");
-  if (line.startsWith("calendar-preview:") || line.startsWith("invitee-names:") || line.startsWith("attendee-people:")) serverLines.push(line);
+  if (line.startsWith("calendar-preview:") || line.startsWith("invitee-names:") || line.startsWith("attendee-people:") || line.startsWith("calendar-match:")) serverLines.push(line);
   realLog(...args);
 };
 
@@ -394,6 +399,47 @@ async function main(): Promise<void> {
     await parity("9m50s after the event (inside the threshold)", "2026-10-27T10:09:50.000Z", 600, `par1-${t}`);
     await parity("10m30s after the event (outside it)", "2026-10-27T12:10:30.000Z", 600, null);
     await parity("the nearer event starts after the capture ended", "2026-10-27T14:04:00.000Z", 30, `par3x-${t}`);
+
+    // e. (SAA-260 step 5) the disagreement log: the capture carries the
+    // preview's eventId, and the match job says whether it found the same event.
+    const matchLine = async (startedAt: string, durationSec: number, calendarPreview?: { eventId: string | null }) => {
+      const r = await post("/captures", payload({
+        startedAt,
+        capture: { permissions: { tap: "granted", mic: "granted" }, triggerApp: null, tracks: [track(durationSec)] },
+        ...(calendarPreview ? { calendarPreview } : {}),
+      }));
+      const recE = String(r.json.recordingId);
+      await matchRecording(recE);
+      const lines = serverLines.filter((l) => l.startsWith("calendar-match: ") && l.endsWith(` recording=${recE}`));
+      return { status: r.status, rec: recE, lines, line: lines[lines.length - 1] ?? "" };
+    };
+    const IN = "2026-10-27T10:09:50.000Z"; // par1's, inside the threshold
+    const OUT = "2026-10-27T12:10:30.000Z"; // no event
+    const eSame = await matchLine(IN, 600, { eventId: `par1-${t}` });
+    check("e: the preview found the job's event: preview=same", eSame.status === 201 && eSame.lines.length === 1 && eSame.line === `calendar-match: preview=same recording=${eSame.rec}`, `${eSame.status} ${eSame.lines.join(" | ")}`);
+    const eOther = await matchLine(IN, 600, { eventId: `elsewhere-${t}` });
+    check("e: the preview found another event: preview=differs", eOther.line === `calendar-match: preview=differs recording=${eOther.rec}`, eOther.line);
+    const eMissed = await matchLine(IN, 600, { eventId: null });
+    check("e: the preview found none and the job found one: preview=differs", eMissed.line === `calendar-match: preview=differs recording=${eMissed.rec}`, eMissed.line);
+    const eExtra = await matchLine(OUT, 600, { eventId: `par2-${t}` });
+    check("e: the preview found one and the job found none: preview=differs", eExtra.line === `calendar-match: preview=differs recording=${eExtra.rec}`, eExtra.line);
+    const eNone = await matchLine(OUT, 600, { eventId: null });
+    check("e: both found none: preview=none", eNone.line === `calendar-match: preview=none recording=${eNone.rec}`, eNone.line);
+    const eAbsent = await matchLine(IN, 600);
+    check("e: a capture sent without calendarPreview: preview=absent", eAbsent.line === `calendar-match: preview=absent recording=${eAbsent.rec}`, eAbsent.line);
+    const stored = async (rec: string) => (await pool.query(`select metadata->'calendar_preview' as p, metadata ? 'calendar_preview' as has from recordings where id = $1`, [rec])).rows[0];
+    const sSame = await stored(eSame.rec);
+    const sNone = await stored(eNone.rec);
+    const sAbsent = await stored(eAbsent.rec);
+    check(
+      "e: the capture stores the preview's eventId as sent (an id, and null), and nothing when it was not sent",
+      JSON.stringify(sSame?.p) === JSON.stringify({ event_id: `par1-${t}` }) && JSON.stringify(sNone?.p) === JSON.stringify({ event_id: null }) && sNone?.has === true && sAbsent?.has === false,
+      JSON.stringify({ sSame, sNone, sAbsent }),
+    );
+    const eLines = serverLines.filter((l) => l.startsWith("calendar-match: "));
+    const shape = /^calendar-match: preview=(same|differs|none|absent) recording=[0-9a-f-]{36}$/;
+    check(`e: every calendar-match line (${eLines.length}) is the outcome and the recording id, nothing else`, eLines.length >= 6 && eLines.every((l) => shape.test(l)), eLines.filter((l) => !shape.test(l)).join(" | "));
+    check("e: control: the same pattern refuses a line carrying an event id", !shape.test(`calendar-match: preview=same recording=${eSame.rec} event=par1-${t}`));
     stubEvents = null;
 
     // c. a capture sent with inviteeNames.
@@ -577,6 +623,8 @@ async function main(): Promise<void> {
     check(`l: the route's lines were captured (${serverLines.length}, both kinds)`, haveBoth, serverLines.join(" | "));
     const peopleLines = serverLines.filter((l) => l.startsWith("attendee-people: ")).length;
     check(`l: attendee-people lines were captured too (${peopleLines}; SAA-260 step 2)`, peopleLines > 0, serverLines.join(" | "));
+    const matchLines = serverLines.filter((l) => l.startsWith("calendar-match: ")).length;
+    check(`l: calendar-match lines were captured too (${matchLines}; SAA-260 step 5)`, matchLines > 0, serverLines.join(" | "));
     const l = leaks(serverLines);
     check("l: no @, no title, no name in them", !l.at && !l.title && !l.names, JSON.stringify(l));
     const lc = leaks([...serverLines, `planted ${MIKE}`, `planted ${TITLE}`, "planted Guest Example"]);

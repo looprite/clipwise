@@ -44,6 +44,11 @@
 // Voice rows, the one guest's for `them` (ingest/attendee-people.ts
 // voicePeopleFor). Ids only. The recorder's voice-print store on the Mac
 // enrols from it (SAA-260 step 3); nothing about a voice comes back.
+// calendarPreview is what POST /captures/calendar-preview answered at stop: the
+// event id it found, or null for none (SAA-260 step 5). Stored on the first
+// request only, as metadata.calendar_preview.event_id; a capture sent without it
+// stores no calendar_preview. The match job compares it with the event it finds
+// and logs the outcome (pipeline/match-calendar.ts).
 // "Same content" is a SHA-256 of the segments as sent, without their voice indexes
 // (metadata.capture.content_hash).
 //
@@ -244,6 +249,8 @@ const captureSchema = z.object({
   // Applied after the split on a first request, and on a repeat.
   voiceNames: voiceNamesSchema.optional(),
   inviteeNames: inviteeNamesSchema.optional(),
+  // The preview's answer at stop (SAA-260 step 5): its eventId, null for none.
+  calendarPreview: z.object({ eventId: z.string().min(1).max(1024).nullable() }).strict().optional(),
 }).superRefine((body, ctx) => {
   const listed = new Set((body.voices ?? []).map((v) => v.voiceIndex));
   if (listed.size !== (body.voices ?? []).length) {
@@ -464,6 +471,7 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
           identity,
           // Stored as sent; a capture without one has none, never a guessed one.
           notice: notice ? { version: notice.version, acknowledged_at: notice.acknowledgedAt } : null,
+          ...(body.calendarPreview ? { calendar_preview: { event_id: body.calendarPreview.eventId } } : {}),
         },
       })
       .onConflictDoNothing({
