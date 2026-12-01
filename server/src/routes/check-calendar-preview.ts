@@ -41,6 +41,15 @@
 //       answer. Controls: the count finds a planted unreferenced person; the
 //       pair was applied; with the match job run after the first send, its
 //       invitee row is linked to the person and the person is kept
+//   p   (SAA-260 step 5) the reply's eventId, inviteePersonIds and
+//       inviteePeople: the ids are the people named's rule may show (Hidden's
+//       and the other account's Cross's are not there until x's and v's
+//       controls make them visible), and a person with no name is an id with no
+//       name. The c2f6c445 shape (capture 19:55:07-19:57:25, event at 20:00)
+//       sent with durationSec is matched=false; control: the same start without
+//       durationSec matches on start alone. Parity: on three captures where the
+//       threshold (both edges) and the end-before-start rule decide, the
+//       preview's eventId is the event matchRecording stores
 //   l   the route's log lines (calendar-preview, invitee-names and, since
 //       SAA-260 step 2, attendee-people, at least one of each) carry no @, no
 //       title and no name. Control: the same scan finds each planted in a copy
@@ -54,6 +63,7 @@ import type { AddressInfo } from "node:net";
 import { db, pool, schema } from "../db/index.js";
 import { dropAccount, endPool, makeAccount, makeRecording, refuseUnlessScratch } from "../extract/fixtures-for-checks.js";
 import { applyCalendarMatch } from "../ingest/calendar-match.js";
+import { matchRecording } from "../pipeline/match-calendar.js";
 import { encrypt } from "../lib/crypto.js";
 import { errorHandler } from "../lib/http.js";
 import { calendarPreviewPost } from "./calendar-preview.js";
@@ -163,6 +173,10 @@ async function main(): Promise<void> {
   const [hidden] = await db.insert(schema.people).values({ accountId: fx.accountId, email: HIDDEN, name: "Hidden Example" }).returning();
   const recB = await makeRecording({ accountId: fx.accountId, memberId: memberB.id, tag: t }, { segments: 1 });
   await db.insert(schema.attendees).values({ recordingId: recB, name: "Hidden Example", isHost: false, personId: hidden.id });
+  // Nameless: a person with an address and no name, on a shared call (case p).
+  const NAMELESS = `nameless-${t}@example.test`;
+  const [nameless] = await db.insert(schema.people).values({ accountId: fx.accountId, email: NAMELESS, name: null }).returning();
+  await onSharedCall(nameless.id, "Nameless Attendee");
 
   // Google, stubbed. The event's attendees, as Google lists them.
   type Attendee = { email?: string; displayName?: string; self?: boolean };
@@ -184,6 +198,10 @@ async function main(): Promise<void> {
   // Which calendars answer 500: none, all, or those named. A calendar is named by
   // its id in the request path (/calendar/v3/calendars/<id>/events).
   let failingCalendars: Set<string> | "all" = new Set();
+  // The events every calendar lists, when set (case p); otherwise the one event
+  // at EVENT_START with the attendees above.
+  type StubEvent = { id: string; summary?: string; start: { dateTime: string }; attendees?: Attendee[] };
+  let stubEvents: StubEvent[] | null = null;
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -191,7 +209,8 @@ async function main(): Promise<void> {
     if (url.startsWith("https://www.googleapis.com/")) {
       const calendarId = decodeURIComponent(new URL(url).pathname.split("/")[4] ?? "");
       if (failingCalendars === "all" || failingCalendars.has(calendarId)) return new Response("{}", { status: 500 });
-      return new Response(JSON.stringify({ items: [{ id: `evt-${t}`, summary: TITLE, start: { dateTime: EVENT_START }, attendees }] }), { status: 200, headers: { "content-type": "application/json" } });
+      const items = stubEvents ?? [{ id: `evt-${t}`, summary: TITLE, start: { dateTime: EVENT_START }, attendees }];
+      return new Response(JSON.stringify({ items }), { status: 200, headers: { "content-type": "application/json" } });
     }
     return realFetch(input as Parameters<typeof fetch>[0], init);
   }) as typeof fetch;
@@ -214,9 +233,17 @@ async function main(): Promise<void> {
     const res = await realFetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     return { status: res.status, json: (await res.json()) as Record<string, unknown> };
   };
-  type Preview = { matched: boolean; title: string | null; named: string[]; unnamed: string[] };
-  const preview = async (startedAt = CAPTURE_START): Promise<{ status: number; p: Preview; raw: string }> => {
-    const r = await post("/captures/calendar-preview", { startedAt });
+  type Preview = {
+    matched: boolean;
+    title: string | null;
+    named: string[];
+    unnamed: string[];
+    eventId: string | null;
+    inviteePersonIds: string[];
+    inviteePeople: Array<{ personId: string; name: string }>;
+  };
+  const preview = async (startedAt = CAPTURE_START, durationSec?: number): Promise<{ status: number; p: Preview; raw: string }> => {
+    const r = await post("/captures/calendar-preview", durationSec === undefined ? { startedAt } : { startedAt, durationSec });
     return { status: r.status, p: r.json as unknown as Preview, raw: JSON.stringify(r.json) };
   };
   const counts = async () =>
@@ -303,6 +330,71 @@ async function main(): Promise<void> {
     // The one person this check inserted itself since (Cross, in x) and none other.
     const expected = JSON.stringify({ ...JSON.parse(before), people: JSON.parse(before).people + 1 });
     check("z: the previews wrote no people and no invitee rows", afterPreviews === expected, `${before} -> ${afterPreviews}`);
+
+    // p. (SAA-260 step 5) eventId, the invitees' person ids, durationSec and
+    // parity with the match job.
+    const crossOther = (await pool.query(`select id from people where account_id = $1 and lower(email) = $2`, [other.accountId, CROSS.toLowerCase()])).rows[0]?.id as string;
+    check("p: the reply carries the matched event's id", base0.p.eventId === `evt-${t}`, base0.raw);
+    check(
+      "p: Mike's person id is in inviteePersonIds, and in inviteePeople with his name",
+      base0.p.inviteePersonIds.includes(mike.id) && base0.p.inviteePeople.some((x) => x.personId === mike.id && x.name === "Mike Example"),
+      base0.raw,
+    );
+    check(
+      "p: Hidden's id (not visible) and the other account's Cross's id are not there",
+      !base0.raw.includes(hidden.id) && !!crossOther && !base0.raw.includes(crossOther),
+      base0.raw,
+    );
+    check("p: control: once Hidden is visible (v's control), Hidden's id is there", ctlHidden.p.inviteePersonIds.includes(hidden.id), ctlHidden.raw);
+    check(
+      "p: control: the same address in the caller's account (x's control) gives that person's id, still not the other account's",
+      ctlCross.p.inviteePersonIds.includes(crossHere.id) && !ctlCross.raw.includes(crossOther),
+      ctlCross.raw,
+    );
+    attendees = [...attendees, { email: NAMELESS }];
+    const withNameless = await preview();
+    resetAttendees();
+    check(
+      "p: a person with no name is in inviteePersonIds and not in inviteePeople (its address stays in unnamed)",
+      withNameless.p.inviteePersonIds.includes(nameless.id) && !withNameless.p.inviteePeople.some((x) => x.personId === nameless.id) && withNameless.p.unnamed.includes(NAMELESS),
+      withNameless.raw,
+    );
+    check("p: control: before Nameless was invited, its id was not there", !base0.raw.includes(nameless.id), base0.raw);
+    check("p: a reply with no match has eventId null and no ids", far.p.eventId === null && far.p.inviteePersonIds.length === 0 && far.p.inviteePeople.length === 0, far.raw);
+
+    // The c2f6c445 shape (SAA-290): the capture ended before the event began.
+    stubEvents = [{ id: `c2-${t}`, start: { dateTime: "2026-10-27T20:00:00Z" }, attendees: [] }];
+    const c2 = await preview("2026-10-27T19:55:07.000Z", 138);
+    const c2NoEnd = await preview("2026-10-27T19:55:07.000Z");
+    check("p: the c2f6c445 shape (19:55:07 for 138 s, event at 20:00) sent with durationSec is matched=false", c2.status === 200 && c2.p.matched === false && c2.p.eventId === null, c2.raw);
+    check("p: control: the same start without durationSec matches on start alone", c2NoEnd.p.matched === true && c2NoEnd.p.eventId === `c2-${t}`, c2NoEnd.raw);
+
+    // Parity: the preview's eventId against what matchRecording stores, for the
+    // same capture. The track's duration_s is the capture's length the match
+    // job reads (CAPTURE_DURATION_SEC); the preview is sent the same number.
+    stubEvents = [
+      { id: `par1-${t}`, start: { dateTime: "2026-10-27T10:00:00Z" }, attendees: [] },
+      { id: `par2-${t}`, start: { dateTime: "2026-10-27T12:00:00Z" }, attendees: [] },
+      { id: `par3x-${t}`, start: { dateTime: "2026-10-27T14:00:00Z" }, attendees: [] },
+      { id: `par3y-${t}`, start: { dateTime: "2026-10-27T14:05:00Z" }, attendees: [] },
+    ];
+    const track = (durationS: number) => ({ track: "system", file: "check.wav", encoding: "pcm_s16le", container: "wav", sample_rate: 48000, sample_rate_source: "check", duration_s: durationS });
+    const parity = async (name: string, startedAt: string, durationSec: number, expected: string | null) => {
+      const r = await post("/captures", payload({ startedAt, capture: { permissions: { tap: "granted", mic: "granted" }, triggerApp: null, tracks: [track(durationSec)] } }));
+      const recP = String(r.json.recordingId);
+      await matchRecording(recP);
+      const [stored] = await db.select({ eventId: schema.recordings.calendarEventId }).from(schema.recordings).where(eq(schema.recordings.id, recP));
+      const pv = await preview(startedAt, durationSec);
+      check(
+        `p: parity, ${name}: the preview's eventId is the event matchRecording stored (${expected ?? "none"})`,
+        r.status === 201 && pv.p.eventId === (stored?.eventId ?? null) && pv.p.eventId === expected,
+        `capture ${r.status}; preview ${pv.p.eventId}; stored ${stored?.eventId ?? null}`,
+      );
+    };
+    await parity("9m50s after the event (inside the threshold)", "2026-10-27T10:09:50.000Z", 600, `par1-${t}`);
+    await parity("10m30s after the event (outside it)", "2026-10-27T12:10:30.000Z", 600, null);
+    await parity("the nearer event starts after the capture ended", "2026-10-27T14:04:00.000Z", 30, `par3x-${t}`);
+    stubEvents = null;
 
     // c. a capture sent with inviteeNames.
     const identity = {

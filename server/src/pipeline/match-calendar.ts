@@ -228,6 +228,42 @@ export class CalendarFetchError extends Error {
   }
 }
 
+export type FoundEvent =
+  | { found: true; event: CalendarEvent; offsetMs: number }
+  | { found: false; reason: "no_searchable_calendars" }
+  | { found: false; reason: "no_event_in_range"; calendarErrors: CalendarErrorDetail[]; searched: number };
+
+// The one way an event is found for a capture (SAA-260 step 5): the match job
+// (matchRecording, below) and the preview at stop (routes/calendar-preview.ts)
+// both call it, so the two cannot drift apart on the window, the threshold or
+// the end-before-start rule. endedAt null matches on start alone (matchEvent).
+// Read-only against Google; nothing is written.
+//   no_searchable_calendars  the connection searches none; nothing is fetched
+//   no_event_in_range        nothing matched; calendarErrors says how many of
+//                            the searched calendars could not be read, so the
+//                            caller can tell "no event" from "could not ask"
+export async function findEvent(
+  connection: typeof schema.calendarConnections.$inferSelect,
+  accessToken: string,
+  startedAt: Date,
+  endedAt: Date | null,
+  signal?: AbortSignal,
+): Promise<FoundEvent> {
+  const searched = (connection.searchedCalendarIds ?? []).length;
+  if (searched === 0) return { found: false, reason: "no_searchable_calendars" };
+  const { events, calendarErrors } = await fetchEventsForWindow(
+    connection,
+    accessToken,
+    new Date(startedAt.getTime() - WINDOW_MS),
+    new Date(startedAt.getTime() + WINDOW_MS),
+    signal,
+  );
+  signal?.throwIfAborted();
+  const hit = matchEvent(startedAt, events, endedAt);
+  if (!hit) return { found: false, reason: "no_event_in_range", calendarErrors, searched };
+  return { found: true, event: hit.event, offsetMs: hit.offsetMs };
+}
+
 export type RecordingMatch =
   | { matched: false; reason: "not_connected" | "no_owner" | "no_start_time" | "no_searchable_calendars" | "no_event_in_range" }
   | { matched: true; inviteeCount: number; application: CalendarMatchApplication };
@@ -263,17 +299,11 @@ export async function matchRecording(
   if ("reason" in resolved) return { matched: false, reason: resolved.reason };
   const { connection, accessToken } = resolved;
 
-  const searchedCalendarIds = connection.searchedCalendarIds ?? [];
-  if (searchedCalendarIds.length === 0) return { matched: false, reason: "no_searchable_calendars" };
-
   // POST /captures always sets it; a row without one has nothing to align on.
+  // Asked before the calendars are counted (findEvent), so a row with neither
+  // says no_start_time.
   const captureStartedAt = recording.startedAt;
   if (!captureStartedAt) return { matched: false, reason: "no_start_time" };
-  const windowStart = new Date(captureStartedAt.getTime() - WINDOW_MS);
-  const windowEnd = new Date(captureStartedAt.getTime() + WINDOW_MS);
-
-  const { events, calendarErrors } = await fetchEventsForWindow(connection, accessToken, windowStart, windowEnd, opts.signal);
-  opts.signal?.throwIfAborted();
 
   const guard = opts.leaseGuard;
   // The writes, in one transaction, fenced on the job's lease when there is one.
@@ -293,10 +323,11 @@ export async function matchRecording(
   const captureEndedAt = recording.captureDurationSec != null
     ? new Date(captureStartedAt.getTime() + recording.captureDurationSec * 1000)
     : recording.endedAt ?? null;
-  const result = matchEvent(captureStartedAt, events, captureEndedAt);
-  if (!result) {
-    if (calendarErrors.length === searchedCalendarIds.length) {
-      throw new CalendarFetchError(calendarErrors.length, searchedCalendarIds.length);
+  const result = await findEvent(connection, accessToken, captureStartedAt, captureEndedAt, opts.signal);
+  if (!result.found) {
+    if (result.reason === "no_searchable_calendars") return { matched: false, reason: "no_searchable_calendars" };
+    if (result.calendarErrors.length === result.searched) {
+      throw new CalendarFetchError(result.calendarErrors.length, result.searched);
     }
     // The calendar was asked and has no event here: an occurrence an earlier
     // match stored no longer holds (SAA-331). Only this branch clears it; the
