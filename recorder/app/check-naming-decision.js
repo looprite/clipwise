@@ -7,8 +7,15 @@
 //
 //   node check-naming-decision.js
 //
+// Cases 31-36 write the decision lines (logDecision) to a real voice-prints.js
+// store in a temporary folder, with a stand-in for safeStorage.
+//
 // The module is required inside main(), so on code without it every case is
 // reported as a FAIL.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 let failures = 0;
 function check(name, ok, detail = '') {
@@ -201,6 +208,70 @@ function main() {
     });
     add('30. the provisional limits are 0.70, 0.10 and 0.70', () =>
         [nd.CUTOFF === 0.70 && nd.MARGIN === 0.10 && nd.SOUND_ALIKE === 0.70, JSON.stringify([nd.CUTOFF, nd.MARGIN, nd.SOUND_ALIKE])]);
+
+    // --- the decision lines in the score log (logDecision) ------------------------------
+    // A real voice-prints.js store in a temporary folder, with a stand-in for
+    // safeStorage.
+    const prints = require('./voice-prints.js');
+    const KEY = Buffer.from('stand-in key for the check only');
+    const xor = (buf) => Buffer.from(buf.map((b, i) => b ^ KEY[i % KEY.length]));
+    const encrypt = (s) => Buffer.from(xor(Buffer.from(s, 'utf8')).toString('base64'), 'ascii');
+    const decrypt = (b) => xor(Buffer.from(b.toString('ascii'), 'base64')).toString('utf8');
+    const STEM = '2026-11-30T15-00-40Z';
+    const AT = new Date('2026-11-30T15:05:00.000Z');
+    const newStore = (on) => {
+        const support = fs.mkdtempSync(path.join(os.tmpdir(), 'check-naming-decision-'));
+        const outdir = path.join(support, 'recordings');
+        fs.mkdirSync(outdir);
+        const vp = prints.createVoicePrints({ supportDir: support, outdir, encrypt, decrypt });
+        if (on) vp.enable(prints.STATEMENT_VERSION);
+        return vp;
+    };
+    const decided = () => nd.decideNaming({ ...base, calendar: calendarOf([NELL, QUIN]), voices: [voice(1, r([NELL, 0.88], [MARA, 0.4])), voice(2, r([NELL, 0.22]))] });
+    add('31. prints on: one decision line per voice, holding the outcome, why, person id and score, and nothing else', () => {
+        const vp = newStore(true);
+        const res = nd.logDecision(vp, STEM, decided(), () => AT);
+        const ls = vp.readScoreLines().filter((l) => l.kind === 'decision');
+        const keys = ls.map((l) => Object.keys(l).sort().join(','));
+        const want = [
+            { kind: 'decision', at: AT.toISOString(), stem: STEM, voice: 1, outcome: 'named', why: 'calendar', personId: NELL, score: 0.88 },
+            { kind: 'decision', at: AT.toISOString(), stem: STEM, voice: 2, outcome: 'suggested', why: 'prefill', personId: QUIN, score: null },
+        ];
+        return [res.lines === 2 && JSON.stringify(ls) === JSON.stringify(want)
+            && keys.every((k) => k === 'at,kind,outcome,personId,score,stem,voice,why'), JSON.stringify({ res, ls })];
+    });
+    add('32. the score log holds no name, though the decision\'s input had the invitees\' names', () => {
+        const vp = newStore(true);
+        nd.logDecision(vp, STEM, decided(), () => AT);
+        const text = fs.readFileSync(vp.scoresPath, 'utf8');
+        return [!Object.values(NAMES).some((n) => text.includes(n)), text];
+    });
+    add('33. control: the same scan finds a name planted in a copy of that log', () => {
+        const vp = newStore(true);
+        nd.logDecision(vp, STEM, decided(), () => AT);
+        const planted = `${fs.readFileSync(vp.scoresPath, 'utf8')}${JSON.stringify({ planted: NAMES[QUIN] })}\n`;
+        return [Object.values(NAMES).some((n) => planted.includes(n)), ''];
+    });
+    add('34. prints off: nothing is written, and the voice-prints folder is not made', () => {
+        const vp = newStore(false);
+        const res = nd.logDecision(vp, STEM, decided(), () => AT);
+        return [res.skipped === 'off' && !fs.existsSync(vp.dir), JSON.stringify(res)];
+    });
+    add('35. control: the same store turned on writes the lines', () => {
+        const vp = newStore(false);
+        vp.enable(prints.STATEMENT_VERSION);
+        const res = nd.logDecision(vp, STEM, decided(), () => AT);
+        return [res.lines === 2 && vp.readScoreLines().filter((l) => l.kind === 'decision').length === 2, JSON.stringify(res)];
+    });
+    add('36. decision lines change no sound-alike pair, and go with the recording when it is deleted from the trash', () => {
+        const vp = newStore(true);
+        const before = nd.soundAlikePeople(vp.readScoreLines(), '9999');
+        nd.logDecision(vp, STEM, decided(), () => AT);
+        const after = nd.soundAlikePeople(vp.readScoreLines(), '9999');
+        vp.removeRecording(STEM);
+        const left = vp.readScoreLines().filter((l) => l.kind === 'decision');
+        return [before.size === 0 && after.size === 0 && left.length === 0, JSON.stringify({ after: [...after], left })];
+    });
 
     for (const [name, fn] of cases) {
         if (!nd) { check(name, false, why); continue; }

@@ -22,8 +22,10 @@
 //                  self is the member's own print, from diarize's
 //                  host-print-<stem>.json, never from a call whose answer
 //                  says someone else spoke into the member's mic
-//   scores.jsonl   the matcher's log (voice-match.js), plain: person ids,
-//                  scores and stems only, never a name or an embedding
+//   scores.jsonl   the matcher's log (voice-match.js) and the naming
+//                  decisions (naming-decision.js logDecision, SAA-260 step 5),
+//                  plain: person ids, scores, stems and fixed words only,
+//                  never a name or an embedding
 //   tally.json     which calls each person qualified on (SAA-275 part 2),
 //                  plain: { version, people: { <personId>: [<stem>, ...] } },
 //                  person ids and stems only, never a name or an embedding.

@@ -169,4 +169,22 @@ function decideNaming({ voices, printsOn, printIds, calendar = null, soundAlike 
     return { voices: out, prompt: why !== 'all_named', why };
 }
 
-module.exports = { CUTOFF, MARGIN, SOUND_ALIKE, soundAlikePeople, decideNaming };
+// The decision in the score log (voice-prints/scores.jsonl): one line per
+// voice, beside the matcher's `match` lines and the `confirmed` lines, so the
+// cut-off can be re-checked against what was decided:
+//   { kind: 'decision', at, stem, voice, outcome, why, personId, score }
+// Ids, numbers and the fixed words above only. store is voice-prints.js
+// createVoicePrints(...); while voice prints are off nothing is written.
+// -> { lines } or { skipped: 'off' }
+function logDecision(store, stem, decision, now = () => new Date()) {
+    if (!store.isEnabled()) return { skipped: 'off' };
+    const at = now().toISOString();
+    const lines = (decision && Array.isArray(decision.voices) ? decision.voices : []).map((d) => ({
+        kind: 'decision', at, stem, voice: d.voiceIndex, outcome: d.outcome, why: d.why,
+        personId: d.personId || null, score: typeof d.score === 'number' ? d.score : null,
+    }));
+    store.appendScoreLines(lines);
+    return { lines: lines.length };
+}
+
+module.exports = { CUTOFF, MARGIN, SOUND_ALIKE, soundAlikePeople, decideNaming, logDecision };
