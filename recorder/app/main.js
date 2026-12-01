@@ -21,11 +21,11 @@ const path = require('path');
 const {
     IDENTITY_WINDOW, contentHeightFor, selfNameFrom,
     buildAnswerDoc, answerChanged, answerForPage, namingDataForPage, correctsFor,
-    CALENDAR_PREVIEW_WAIT_MS, calendarPrefillFrom, calendarPreviewBody, calendarPreviewRecordFrom, buildInviteeNamesDoc,
-    buildVoiceNamesDoc, assignVoice,
+    CALENDAR_PREVIEW_WAIT_MS, calendarPrefillFrom, calendarPreviewBody, calendarPreviewRecordFrom, calendarInviteesFrom, buildInviteeNamesDoc,
+    buildVoiceNamesDoc, assignVoice, peopleField, addPerson, answerGuests,
 } = require('./identity-rules.js');
 const {
-    writeAnswer, readAnswer, writeInviteeNames, writeCalendarPreview,
+    writeAnswer, readAnswer, writeInviteeNames, writeCalendarPreview, writeVoiceDecision,
     writeLaterMarker, readLaterMarker, deleteLaterMarker,
     recentPendingIdentityStems,
     writeVoiceNamesAnswer, readNamingData, recentPendingVoiceNamingStems,
@@ -47,7 +47,11 @@ const { buildCapturePayload: buildCapturePayloadIn } = require('./capture-payloa
 // Voice prints on this Mac, watch only (SAA-260 step 3): the store, enrolment,
 // deletion and the matcher's score log. Never uploaded.
 const voicePrintsModule = require('./voice-prints.js');
-const { matchCapture } = require('./voice-match.js');
+const { matchCapture, rankAmong } = require('./voice-match.js');
+// Who each voice is before anyone is asked, and when a stop's window is shown
+// (SAA-260 step 5).
+const namingDecision = require('./naming-decision.js');
+const promptFlow = require('./prompt-flow.js');
 // The day log's lines where call content is at hand: counts and kinds only.
 const logLines = require('./log-lines.js');
 // Day logs kept for 30 days (SAA-243 item 7).
@@ -161,6 +165,28 @@ const DETECT_PROMPT_EXPIRY_MS = (() => {
         return DETECT_PROMPT_TTL_MS;
     }
     console.error(`[clipwise-recorder] check switch: prompt expiry ${n} ms`);
+    return n;
+})();
+
+// The stop prompt's wait (SAA-260 step 5) as this process uses it:
+// prompt-flow.js's WAIT_CAP_MS, unless the identity window check's switch
+// (CLIPWISE_CHECK_PROMPT_STEM) is set AND CLIPWISE_CHECK_WAIT_CAP_MS gives a
+// whole number of milliseconds from 500 up to WAIT_CAP_MS, so the check's
+// fixtures don't each wait five minutes. Without the switch the override is
+// not read at all. Read once, at launch; when it applies, one line says so.
+// The identity window check's switch, read here and nowhere else (see
+// openIdentityWindowForCheck). Unset in normal use.
+const CHECK_PROMPT_STEM = process.env.CLIPWISE_CHECK_PROMPT_STEM || null;
+const PROMPT_WAIT_CAP_MS = (() => {
+    if (!CHECK_PROMPT_STEM) return promptFlow.WAIT_CAP_MS;
+    const raw = process.env.CLIPWISE_CHECK_WAIT_CAP_MS;
+    if (!raw) return promptFlow.WAIT_CAP_MS;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 500 || n > promptFlow.WAIT_CAP_MS) {
+        console.error('[clipwise-recorder] check override: wait cap ignored — not a whole number of ms from 500 to 300000');
+        return promptFlow.WAIT_CAP_MS;
+    }
+    console.error(`[clipwise-recorder] check override: wait cap ${n} ms`);
     return n;
 })();
 
@@ -518,17 +544,29 @@ function detectActiveName(key) {
     return null;
 }
 
-// Identity prompts waiting to be shown, and the one on screen (SAA-114).
-// A queue rather than a single slot: two captures can stop before either is
-// answered, and replacing the open window would silently drop the first
-// answer. { stem, recordingId, token }
-const identityQueue = [];
+// The stop prompts (SAA-260 step 5): prompt-flow.js decides when each stopped
+// capture is decided and when its window is on screen; main.js feeds it events
+// (flowStep) and carries out its actions (runFlowAction). flowCaptures is what
+// each token stands for, from the stop until the capture is answered, sent to
+// the tray or its window closes: { capture, decision, external }, capture being
+// { stem, recordingId, inferredScope, auto, durationMs, token }. external marks
+// a window the member opened (tray, correction, voices), which the flow knows
+// only as open and touched.
+let flowState = promptFlow.initialState({ capMs: PROMPT_WAIT_CAP_MS });
+const flowCaptures = new Map();
+let flowTimer = null;
+// The identity window on screen (SAA-114), at most one.
 let identityWindow = null;
 // The calendar's guests for a capture's stop window (SAA-221), by window
 // token: calendarPrefillFrom's { title, named, unnamed }. Kept here and never on
 // the capture object, because the later-marker is written from that object and
 // a preview holds invitee addresses. Dropped when the window closes.
 const calendarPreviews = new Map();
+// The preview's invitees by person id, for the naming decision (SAA-260 step
+// 5), by token: { inviteePersonIds, inviteePeople: [{ personId, name }],
+// unnamedCount }, kept only when the preview matched an event. In memory only,
+// as calendarPreviews, and dropped with the capture's turn.
+const calendarInvitees = new Map();
 
 // Menu-item text, not title text — see renderTray. These were tray-title
 // suffixes and were the same overflow hazard as the permission suffix that
@@ -1561,7 +1599,7 @@ function registerVoicePrintsIpc() {
 
 // The one "Who was on this call?" window (SAA-260 step 4). Every way into a
 // call's people and voices opens it, identity.html, in one of four modes:
-//   stop     a capture just stopped (promptForIdentity, through identityQueue)
+//   stop     a capture just stopped (promptForIdentity, through the prompt flow, SAA-260 step 5)
 //   later    the tray's "Who was on the <date> call…" item, for a capture whose
 //            window was closed unanswered (SAA-197)
 //   correct  "Change attendees…" in Recent meetings (SAA-258): the saved answer
@@ -1576,7 +1614,7 @@ function registerVoicePrintsIpc() {
 function newIdentityWindow({ onTop = true } = {}) {
     const win = new BrowserWindow({
         // Content box, not frame, created at the full height and only ever
-        // shrunk (SAA-186): see pumpIdentityQueue.
+        // shrunk (SAA-186): see showStopWindow.
         useContentSize: true,
         width: IDENTITY_WINDOW.width,
         height: IDENTITY_WINDOW.maxHeight,
@@ -1636,10 +1674,15 @@ function durationMsFor(stem) {
 // The three reopen paths share this: shown once ready, the voices watched from
 // the moment the page loads, and onClosed for a native close that was neither
 // Save nor Skip.
+// The flow (SAA-260 step 5) knows a window the member opened as open and
+// touched (reopened), so a stop prompt that becomes due waits behind it.
 function showReopenedIdentityWindow(win, capture, mode, onClosed) {
-    identityWindow = { win, capture, mode, shown: false, resolved: false, fromQueue: false, pollTimer: null, loaded: false, calendarSent: true };
+    identityWindow = { win, capture, mode, shown: false, resolved: false, pollTimer: null, loaded: false, calendarSent: true, flowHidden: false };
+    flowCaptures.set(capture.token, { capture, decision: null, external: true });
+    flowStep({ type: 'reopened', token: capture.token });
     const reveal = () => {
         if (!identityWindow || identityWindow.win !== win || identityWindow.shown) return;
+        if (identityWindow.flowHidden) return;
         identityWindow.shown = true;
         win.show();
         try { app.focus({ steal: true }); } catch {}
@@ -1656,8 +1699,9 @@ function showReopenedIdentityWindow(win, capture, mode, onClosed) {
             onClosed();
             resolveIdentityWindow();
         }
-        identityWindow = null;
-        pumpIdentityQueue();
+        if (identityWindow && identityWindow.win === win) identityWindow = null;
+        dropFlowCapture(capture.token);
+        flowStep({ type: 'closed', token: capture.token });
     });
 }
 
@@ -1794,7 +1838,7 @@ function reopenVoiceNaming(stem, opts = {}) {
 // stem, no saved answer to correct, no voices to name), checked before anything
 // is opened, so a bad value never reaches a notification.
 function openIdentityWindowForCheck() {
-    const raw = process.env.CLIPWISE_CHECK_PROMPT_STEM;
+    const raw = CHECK_PROMPT_STEM;
     if (!raw) return;
     const m = /^(.+?)(?::(correct|voices))?$/.exec(raw);
     const stem = m && STEM_PATTERN.test(m[1]) ? m[1] : null;
@@ -2432,6 +2476,12 @@ function setState(next) {
     renderTray();
     syncTrayClock();
     if (prev !== next) notifyStateChange(prev, next);
+    // Decision 4 (SAA-260 step 5): a stop prompt is hidden while a capture
+    // records, and the flow settles what shows at its stop. Entering recording
+    // from anything but a stall starts it; any change to stopped ends it,
+    // before stopRecording's teardown queues the new capture's own wait.
+    if (next === 'recording' && prev !== 'recording' && prev !== 'stalled') flowStep({ type: 'recording_started' });
+    if (next === 'stopped' && prev !== 'stopped') flowStep({ type: 'recording_stopped' });
 }
 
 // --- call detection (SAA-113) ---------------------------------------------
@@ -3014,7 +3064,7 @@ function stopDetector() {
 //
 // stopRecording('auto') ends the way every stop does, in the identity prompt,
 // but with nobody necessarily at the machine: see promptForIdentity (marker
-// written at queue time) and pumpIdentityQueue (no always-on-top, no focus).
+// written at the stop) and showStopWindow (no always-on-top, no focus).
 
 function autostopLogLine(a, entry) {
     try { fs.appendFileSync(a.logPath, JSON.stringify(entry) + '\n'); } catch (err) {
@@ -3790,10 +3840,13 @@ function listUploadQueue() {
 // Into the queue, or back into it: a new answer sends the whole capture again
 // (the server applies it once). A failed capture stays failed, since a 409 or
 // 422 would be the same again. Only while a server is set.
+// -> true when a queued entry was written, false when nothing was queued (no
+// server address, an earlier upload that failed for good, or the entry could
+// not be written). Only the automatic answer reads it (SAA-260 step 5).
 function enqueueUpload(stem) {
-    if (!readCaptureServerUrl()) return;
+    if (!readCaptureServerUrl()) return false;
     const prior = readUploadEntry(stem);
-    if (prior && prior.state === 'failed') return;
+    if (prior && prior.state === 'failed') return false;
     const now = new Date().toISOString();
     try {
         writeUploadEntry({
@@ -3811,8 +3864,10 @@ function enqueueUpload(stem) {
             identityAcceptedAt: prior ? prior.identityAcceptedAt || null : null,
         });
         console.error(`[clipwise-recorder] upload ${stem}: queued`);
+        return true;
     } catch (err) {
         console.error(`[clipwise-recorder] upload ${stem}: could not queue: ${err.code || err.name}`);
+        return false;
     }
 }
 
@@ -4450,10 +4505,12 @@ function writeTrashMarker(stem, marker) {
 // with its answer; while its pipeline is still running, the send at its exit
 // carries the answer in the first POST. Otherwise the whole capture goes again
 // and the server applies the answer once (captures.ts).
+// -> enqueueUpload's answer: whether it was queued. Save ignores it.
 function uploadAnswer(stem) {
-    enqueueUpload(stem);
-    if (pipeline && pipeline.stem === stem && pipeline.state === 'running') return;
+    const queued = enqueueUpload(stem);
+    if (pipeline && pipeline.stem === stem && pipeline.state === 'running') return queued;
     drainUploadQueue('answer');
+    return queued;
 }
 
 // --- identity (SAA-114) ---------------------------------------------------
@@ -4519,27 +4576,256 @@ function writeSelfName(name) {
     }
 }
 
+// A capture just stopped (SAA-260 step 5): its wait starts. The window opens,
+// or the answer is written with none, once the naming decision is made
+// (decideForCapture), which prompt-flow.js asks for once the naming data and
+// the calendar preview are in, or at the wait's cap.
 function promptForIdentity(capture) {
     if (!capture || !capture.stem) return;
     const queued = { ...capture, token: randomUUID() };
-    identityQueue.push(queued);
-    // The later-marker is written now, when the capture is queued, not when the
-    // window is closed. An unanswered window, a quit, a crash, or a window that
-    // could not be drawn at all then leaves the capture as a menu bar item
-    // instead of silently unidentified. Save and Skip delete it as before. This
-    // is what makes an auto-stop with nobody at the Mac safe, and it closes the
-    // same gap for a manual stop.
+    // The later-marker is written now, before the wait, not when a window is
+    // closed. An unanswered window, a quit or a sleep during the wait, a crash,
+    // or a window that could not be drawn at all then leaves the capture as a
+    // menu bar item instead of silently unidentified. Save, Skip and an
+    // automatic answer delete it. This is what makes an auto-stop with nobody
+    // at the Mac safe, and it closes the same gap for a manual stop.
     deferIdentityPrompt(queued);
+    flowCaptures.set(queued.token, { capture: queued, decision: null, external: false });
+    flowStep({ type: 'stopped', token: queued.token });
     requestCalendarPreview(queued);
-    pumpIdentityQueue();
+    if (!flowTimer) flowTimer = setInterval(flowPoll, VOICE_NAMING_POLL_MS);
+    flowPoll();
+}
+
+// --- the stop prompt's flow (SAA-260 step 5) -----------------------------------
+//
+// Events go through one queue, so an action that feeds the flow another event
+// (a decision, a failed automatic answer) is handled after the step that asked
+// for it, never inside it.
+const flowEvents = [];
+let flowBusy = false;
+function flowStep(event) {
+    flowEvents.push(event);
+    if (flowBusy) return;
+    flowBusy = true;
+    try {
+        while (flowEvents.length) {
+            const r = promptFlow.step(flowState, flowEvents.shift(), Date.now());
+            flowState = r.state;
+            for (const a of r.actions) {
+                try { runFlowAction(a); } catch (err) {
+                    console.error(`[clipwise-recorder] prompt-flow: ${a.do} failed (${err.code || err.name})`);
+                }
+            }
+        }
+    } finally {
+        flowBusy = false;
+    }
+}
+
+// Every VOICE_NAMING_POLL_MS while a capture waits, at each stop, and at wake:
+// a waiting capture's naming data is in once voices-<stem>.json is on disk or
+// the pipeline's record says there will be none (the two tests the window's
+// own wait uses), then the wait's clock is checked. Wall-clock time, so a
+// sleep counts towards the cap.
+function flowPoll() {
+    for (const w of flowState.waiting.slice()) {
+        if (w.naming) continue;
+        const entry = flowCaptures.get(w.token);
+        if (!entry) continue;
+        const stem = entry.capture.stem;
+        if (readNamingData(OUTDIR, stem) || stopMessageFor(readPipelineSidecar(OUTDIR, stem))) flowStep({ type: 'naming', token: w.token });
+    }
+    flowStep({ type: 'tick' });
+    if (flowState.waiting.length === 0 && flowTimer) {
+        clearInterval(flowTimer);
+        flowTimer = null;
+    }
+}
+
+function dropFlowCapture(token) {
+    flowCaptures.delete(token);
+    calendarPreviews.delete(token);
+    calendarInvitees.delete(token);
+}
+
+function runFlowAction(a) {
+    const entry = flowCaptures.get(a.token);
+    const stem = entry ? entry.capture.stem : null;
+    const mine = identityWindow && identityWindow.capture.token === a.token;
+    switch (a.do) {
+    case 'decide':
+        decideForCapture(entry);
+        break;
+    case 'answer':
+        answerAutomatically(entry);
+        break;
+    case 'show':
+        if (!entry || entry.external) break;
+        console.error(logLines.promptFlowLine(stem, 'show'));
+        showStopWindow(entry.capture);
+        break;
+    case 'hide':
+        if (!mine) break;
+        console.error(logLines.promptFlowLine(stem, 'hide'));
+        identityWindow.flowHidden = true;
+        try { identityWindow.win.hide(); } catch {}
+        break;
+    case 'reveal':
+        if (!mine) break;
+        console.error(logLines.promptFlowLine(stem, 'reveal'));
+        identityWindow.flowHidden = false;
+        identityWindow.shown = true;
+        try { identityWindow.win.showInactive(); } catch {}
+        break;
+    case 'to_tray':
+        if (stem) console.error(logLines.promptFlowLine(stem, 'to_tray'));
+        if (mine) {
+            // Later, as a close by the window's own controls is (SAA-197): the
+            // marker stays and the tray offers the call. Let go of here, before
+            // the close lands, so the flow's next window can open in this step.
+            const { win, capture } = identityWindow;
+            deferIdentityPrompt(capture);
+            resolveIdentityWindow();
+            identityWindow = null;
+            try { win.close(); } catch {}
+        }
+        dropFlowCapture(a.token);
+        renderTray();
+        break;
+    default:
+        break;
+    }
+}
+
+// What naming-decision.js decides from, for one stopped capture: each voice's
+// ranking against every print on this Mac (none of this capture's own
+// contributions), the print ids, the calendar's invitees by id, the sound-alike
+// pairs the score log shows, and the scope. The voices are the naming data's;
+// their vectors, diarize's. With prints off nothing is read but the naming data.
+function namingInputs(capture) {
+    const stem = capture.stem;
+    const printsOn = voicePrintsOn();
+    const naming = readNamingData(OUTDIR, stem);
+    const indexes = (naming && Array.isArray(naming.voices) ? naming.voices : []).map((v) => v && v.voiceIndex).filter(Number.isInteger);
+    let people = [];
+    let lines = [];
+    const vectors = new Map();
+    if (printsOn) {
+        const vp = voicePrints();
+        people = vp.matchProfiles(stem).people;
+        lines = vp.readScoreLines();
+        try {
+            const d = JSON.parse(fs.readFileSync(path.join(OUTDIR, `diarize-${stem}.json`), 'utf8'));
+            for (const v of Array.isArray(d.voices) ? d.voices : []) if (v && Array.isArray(v.embedding)) vectors.set(v.voiceIndex, v.embedding);
+        } catch {}
+    }
+    return {
+        voices: indexes.map((i) => ({ voiceIndex: i, ranking: vectors.has(i) ? rankAmong(vectors.get(i), people) : [] })),
+        printsOn,
+        printIds: people.map((p) => p.id),
+        calendar: calendarInvitees.get(capture.token) || null,
+        soundAlike: printsOn ? namingDecision.soundAlikePeople(lines, new Date().toISOString()) : new Set(),
+        scope: capture.inferredScope || null,
+    };
+}
+
+// The flow asked for a decision: made, logged (the day log's counts; the score
+// log's decision lines while prints are on), and handed back. An automatic
+// answer needs the host's name: without one cached, the member is asked.
+function decideForCapture(entry) {
+    if (!entry) return;
+    const { capture } = entry;
+    let decision;
+    try {
+        decision = namingDecision.decideNaming(namingInputs(capture));
+    } catch (err) {
+        console.error(`[clipwise-recorder] naming-decision ${capture.stem}: could not decide (${err.code || err.name}), asking`);
+        decision = { voices: [], prompt: true, why: 'decide_failed' };
+    }
+    entry.decision = decision;
+    try { namingDecision.logDecision(voicePrints(), capture.stem, decision); } catch (err) {
+        console.error(`[clipwise-recorder] naming-decision ${capture.stem}: decision lines not written (${err.code || err.name})`);
+    }
+    let prompt = decision.prompt;
+    let why = decision.why;
+    if (!prompt && !readSelfName()) { prompt = true; why = 'self_unknown'; }
+    console.error(logLines.namingDecisionLine(capture.stem, !prompt, why, decision.voices));
+    flowStep({ type: 'decided', token: capture.token, prompt });
+}
+
+// The answer with no window (SAA-260 step 5): every voice named, the scope
+// known. Written as Save would write it, in this order, each whole or not at
+// all: voice-decision-<stem>.json (which voices were named automatically, for
+// enrolment; never uploaded), voice-names-<stem>.json, identity-<stem>.json.
+// The guests are the people named by voice, each with its person id, and no
+// invitee who didn't speak; the host's name is the cached one. Any failure removes what
+// this step wrote, keeps the later-marker, and asks instead: the flow gets
+// `decided` with a prompt. So does an answer the upload queue did not take
+// (NOT_QUEUED): the later-marker goes only once the answer is queued. A capture
+// that already has an answer or voice names on disk is never answered
+// automatically.
+function answerAutomatically(entry) {
+    if (!entry || !entry.decision) return;
+    const { capture, decision } = entry;
+    const stem = capture.stem;
+    const written = [];
+    try {
+        if (readAnswer(OUTDIR, stem) || readVoiceNamesAnswer(OUTDIR, stem)) {
+            throw Object.assign(new Error('already answered'), { code: 'ALREADY_ANSWERED' });
+        }
+        const invitees = calendarInvitees.get(capture.token) || null;
+        const profileNames = new Map();
+        try {
+            for (const p of voicePrints().listProfiles().people) if (p.name) profileNames.set(p.personId, p.name);
+        } catch {}
+        const nameOf = (personId) => {
+            const inv = invitees && invitees.inviteePeople.find((p) => p.personId === personId);
+            const name = (inv && inv.name) || profileNames.get(personId) || null;
+            return name && !name.includes('@') ? name : null;
+        };
+        // Every voice named with a person id, each person with a name; refused
+        // otherwise, and the member is asked (naming-decision.js).
+        const plan = namingDecision.planAutoAnswer(decision, nameOf);
+        if (plan.refused) throw Object.assign(new Error(plan.refused), { code: plan.refused.toUpperCase() });
+        const named = plan.named;
+        const selfName = readSelfName();
+        // The people named by voice, and no one else (the 11-30 design; the
+        // attendance rule, server/src/db/schema.ts): an invitee who didn't
+        // speak stays an invitee row on the server, not a guest.
+        const field = peopleField({ hostNames: selfName ? [selfName] : [] });
+        for (const v of named) addPerson(field, { id: v.personId, name: v.name });
+        written.push(writeVoiceDecision(OUTDIR, stem, named.map((v) => v.voiceIndex)));
+        const voicesDoc = buildVoiceNamesDoc({ stem, recordingId: capture.recordingId, voices: named.map((v) => ({ voiceIndex: v.voiceIndex, name: v.name })) });
+        written.push(writeVoiceNamesAnswer(OUTDIR, voicesDoc));
+        console.error(logLines.voiceNamesLine(stem, voicesDoc.voices.length, voicesDoc.voices.filter((v) => v.name).length, written[written.length - 1]));
+        written.push(writeIdentityAnswer(capture, { guests: answerGuests(field), selfName, scope: capture.inferredScope || null, micShared: false }));
+        // Queued, or not answered at all: an answer nothing will send must not
+        // take the call out of the tray (no server address, an earlier upload
+        // that failed for good, a queue entry that could not be written).
+        if (!uploadAnswer(stem)) throw Object.assign(new Error('not queued'), { code: 'NOT_QUEUED' });
+    } catch (err) {
+        for (const f of written) { try { fs.rmSync(f, { force: true }); } catch {} }
+        console.error(logLines.namingAnswerFailedLine(stem, err));
+        flowStep({ type: 'decided', token: capture.token, prompt: true });
+        return;
+    }
+    deleteLaterMarker(OUTDIR, stem);
+    dropFlowCapture(capture.token);
+    console.error(`[clipwise-recorder] identity ${stem}: answered automatically, sent with the upload queue`);
+    renderTray();
 }
 
 // Who the calendar says a capture that just stopped was with (SAA-221). Asked
 // once, here at stop, and never for a window reopened from the tray or a
-// correction. A reply is applied only if it comes within
-// CALENDAR_PREVIEW_WAIT_MS of the request and the capture's window has not
-// closed meanwhile; the page gets it now if it is loaded, or when it loads.
-// The log is the outcome and counts only.
+// correction. A reply is applied unless the capture's turn has ended, or its
+// window is already up and the reply came after CALENDAR_PREVIEW_WAIT_MS (the
+// window now opens after the decision, which waits for the preview, so that is
+// only after the wait's cap); the page gets it now if it is loaded, or when it
+// loads. The log is the outcome and counts only.
+// For the naming decision (SAA-260 step 5), a matched reply's invitees by
+// person id are kept too (calendarInvitees), and the flow is told the preview
+// has settled, whatever came of it.
 // The request carries the capture's length (durationSec, SAA-260 step 5), so the
 // server finds the event as its match job will. Any 200 reply, late or not, is
 // kept as calendar-preview-<stem>.json for the upload to carry (the event id,
@@ -4551,8 +4837,10 @@ function requestCalendarPreview(capture) {
     try {
         body = calendarPreviewBody(JSON.parse(fs.readFileSync(path.join(OUTDIR, `manifest-${capture.stem}.json`), 'utf8')));
     } catch {}
+    const settled = () => flowStep({ type: 'preview', token: capture.token });
     if (!server || !body) {
         console.error(logLines.calendarPreviewLine(capture.stem, server ? 'no_start_time' : 'not_signed_in'));
+        settled();
         return;
     }
     const askedAt = Date.now();
@@ -4568,17 +4856,20 @@ function requestCalendarPreview(capture) {
                     console.error(`[clipwise-recorder] calendar-preview ${capture.stem}: could not keep the event — ${err.code || err.name}`);
                 }
             }
+            const invitees = calendarInviteesFrom(reply.json);
+            if (invitees && flowCaptures.has(capture.token)) calendarInvitees.set(capture.token, invitees);
         }
-        if (ms > CALENDAR_PREVIEW_WAIT_MS) return line('late');
+        const windowUp = !!identityWindow && identityWindow.capture.token === capture.token && identityWindow.loaded;
+        if (ms > CALENDAR_PREVIEW_WAIT_MS && windowUp) return line('late');
         if (reply.status === null) return line('no_reply');
         if (reply.status !== 200) return line(`status_${reply.status}`);
         const prefill = calendarPrefillFrom(reply.json);
         if (!prefill) return line('no_match');
-        if (!identityQueue.some((c) => c.token === capture.token)) return line('window_gone');
+        if (!flowCaptures.has(capture.token)) return line('window_gone');
         calendarPreviews.set(capture.token, prefill);
         line('applied', prefill);
         sendCalendarPreview(capture.token);
-    });
+    }).catch(() => {}).finally(settled);
 }
 
 // To the page, if this token's window is the stop window with its page loaded.
@@ -4612,10 +4903,8 @@ function deferIdentityPrompt(capture) {
 }
 
 // Ends this window's turn for good: stops its naming-data poll if one is
-// running, and — only when it came off identityQueue — advances past it, so
-// the queue can offer the next different capture. A reopened window never
-// touched the queue and must not shift it; its `fromQueue: false` is what this
-// checks.
+// running. What shows next is the flow's (prompt-flow.js), told when the
+// window closes.
 function resolveIdentityWindow() {
     if (!identityWindow) return;
     identityWindow.resolved = true;
@@ -4623,7 +4912,6 @@ function resolveIdentityWindow() {
         clearInterval(identityWindow.pollTimer);
         identityWindow.pollTimer = null;
     }
-    if (identityWindow.fromQueue) identityQueue.shift();
 }
 
 // The pipeline's own per-step record (pipeline-<stem>.json, capture-cli.ts's, or
@@ -4688,9 +4976,16 @@ function beginNamingDataWait(capture) {
     tick();
 }
 
-function pumpIdentityQueue() {
-    if (identityWindow || identityQueue.length === 0) return;
-    const capture = identityQueue[0];
+// The stop window, when the flow says show (SAA-260 step 5). A window already
+// on screen has been let go of by the step that asked for this one (to_tray),
+// or was closed before it: the flow shows one at a time.
+function showStopWindow(capture) {
+    if (identityWindow) {
+        console.error(`[clipwise-recorder] identity ${capture.stem}: another window is open — left for the tray`);
+        flowStep({ type: 'closed', token: capture.token });
+        dropFlowCapture(capture.token);
+        return;
+    }
     let win;
     try {
         // Content box, not frame: the page measures its own content and asks
@@ -4709,17 +5004,22 @@ function pumpIdentityQueue() {
     } catch (err) {
         // A prompt that cannot be drawn leaves the recording unidentified. The
         // capture is already on disk and already in the pipeline.
+        // The later-marker written at the stop keeps it in the tray.
         console.error(`identity: could not open the prompt: ${String(err)}`);
-        calendarPreviews.delete(identityQueue.shift().token);
+        flowStep({ type: 'closed', token: capture.token });
+        dropFlowCapture(capture.token);
         return;
     }
-    identityWindow = { win, capture, mode: 'stop', shown: false, resolved: false, fromQueue: true, pollTimer: null, loaded: false, calendarSent: false };
+    identityWindow = { win, capture, mode: 'stop', shown: false, resolved: false, pollTimer: null, loaded: false, calendarSent: false, flowHidden: false };
     // Shown once, by whichever comes first: the page's own height message, or
     // a deadline. The deadline is what stops a broken measurement from leaving
     // the prompt invisible — a window nobody can see is worse than one sized
     // to the minimum.
     const reveal = () => {
         if (!identityWindow || identityWindow.win !== win || identityWindow.shown) return;
+        // Hidden by the flow (a recording started before it was first shown):
+        // the flow's reveal shows it, at the stop.
+        if (identityWindow.flowHidden) return;
         identityWindow.shown = true;
         // After an auto-stop the window appears without taking focus.
         if (capture.auto) win.showInactive(); else win.show();
@@ -4743,14 +5043,17 @@ function pumpIdentityQueue() {
         // silent reopen and never Skip's permanence: the marker stays, so a
         // tray item offers the call again. Voices not named stay pending as
         // they are (voices-<stem>.json without voice-names-<stem>.json).
-        if (identityWindow && identityWindow.win === win && !identityWindow.resolved) {
+        // A window the flow sent to the tray was let go of already (to_tray):
+        // nothing more here.
+        if (!identityWindow || identityWindow.win !== win) return;
+        if (!identityWindow.resolved) {
             console.error(`[clipwise-recorder] identity ${identityWindow.capture.stem}: closed unanswered — treated as Later`);
             deferIdentityPrompt(identityWindow.capture);
             resolveIdentityWindow();
         }
-        calendarPreviews.delete(capture.token);
         identityWindow = null;
-        pumpIdentityQueue();
+        dropFlowCapture(capture.token);
+        flowStep({ type: 'closed', token: capture.token });
     });
     win.loadFile(IDENTITY_HTML, { query: identityQuery(capture, 'stop') }).catch((err) => {
         console.error(`identity: prompt failed to load: ${String(err)}`);
@@ -4789,6 +5092,14 @@ function voicesFromPage(raw) {
 }
 
 function registerIdentityIpc() {
+    // The member did something in the window (SAA-260 step 5, decision 3): it
+    // is no longer an untouched prompt a newer one may send to the tray. The
+    // page sends it once, on its first key or click.
+    ipcMain.on('identity:touched', (_event, payload) => {
+        const capture = currentCapture(payload && payload.token);
+        if (capture) flowStep({ type: 'touched', token: capture.token });
+    });
+
     // The page reporting how tall it needs to be. Sized before it is shown, so
     // the prompt never appears at one height and jumps to another.
     ipcMain.on('identity:resize', (_event, payload) => {
@@ -6019,7 +6330,7 @@ function stopRecording(cause) {
             recordingId: session.recordingId,
             inferredScope: session.inferredScope,
             // True only for an auto-stop: the identity window then opens
-            // without taking focus or sitting on top (see pumpIdentityQueue).
+            // without taking focus or sitting on top (see showStopWindow).
             auto: stopCause === 'auto',
             // SAA-187: computed here, where startedAtMs already lives for the
             // stop notification, and carried through to the identity prompt
@@ -6429,6 +6740,9 @@ app.whenReady().then(async () => {
     // And every sent capture not known to be finished, stale ones included, is
     // asked about again (SAA-183).
     powerMonitor.on('resume', () => askJobsAgain('resume'));
+    // A stop prompt's wait counts sleep towards its cap (SAA-260 step 5): looked
+    // at again on waking, rather than at the next timer tick.
+    powerMonitor.on('resume', () => flowPoll());
     readPermissions();
     setState('stopped');
     // Whatever was queued before this launch, including a capture whose app quit

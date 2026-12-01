@@ -169,6 +169,22 @@ function decideNaming({ voices, printsOn, printIds, calendar = null, soundAlike 
     return { voices: out, prompt: why !== 'all_named', why };
 }
 
+// What an answer with no window would name (main.js answerAutomatically), or
+// why there must be none. Refused unless the decision asks no question and
+// every voice is named with a person id (not_all_named), and unless nameOf
+// gives each of those people a name with no @ (no_name). nameOf: person id ->
+// name or null (the preview's invitees, then the voice prints' own names).
+// -> { named: [{ voiceIndex, personId, name }] } or { refused }. The one place
+// this module hands back names: they are the caller's own, passed through.
+function planAutoAnswer(decision, nameOf) {
+    const voices = decision && Array.isArray(decision.voices) ? decision.voices : [];
+    if (!decision || decision.prompt !== false || voices.length === 0
+        || voices.some((v) => !v || v.outcome !== 'named' || !v.personId)) return { refused: 'not_all_named' };
+    const named = voices.map((v) => ({ voiceIndex: v.voiceIndex, personId: v.personId, name: nameOf(v.personId) }));
+    if (named.some((v) => typeof v.name !== 'string' || !v.name.trim() || v.name.includes('@'))) return { refused: 'no_name' };
+    return { named: named.map((v) => ({ ...v, name: v.name.trim() })) };
+}
+
 // The decision in the score log (voice-prints/scores.jsonl): one line per
 // voice, beside the matcher's `match` lines and the `confirmed` lines, so the
 // cut-off can be re-checked against what was decided:
@@ -187,4 +203,4 @@ function logDecision(store, stem, decision, now = () => new Date()) {
     return { lines: lines.length };
 }
 
-module.exports = { CUTOFF, MARGIN, SOUND_ALIKE, soundAlikePeople, decideNaming, logDecision };
+module.exports = { CUTOFF, MARGIN, SOUND_ALIKE, soundAlikePeople, decideNaming, planAutoAnswer, logDecision };

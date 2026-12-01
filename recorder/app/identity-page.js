@@ -14,6 +14,17 @@ const mode = MODES.includes(params.get('mode')) ? params.get('mode') : 'stop';
 const $ = (id) => document.getElementById(id);
 const input = $('people-input');
 
+// The member's first key or click (SAA-260 step 5, decision 3): told to the
+// main process once, so a newer prompt doesn't send this one to the tray.
+let touchedSent = false;
+function touched() {
+  if (touchedSent) return;
+  touchedSent = true;
+  ipcRenderer.send('identity:touched', { token });
+}
+document.addEventListener('pointerdown', touched, true);
+document.addEventListener('keydown', touched, true);
+
 // --- the call line --------------------------------------------------------
 function formatDurationCompact(raw) {
   if (raw === null || raw === undefined || raw === '') return null;

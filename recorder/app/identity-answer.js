@@ -69,6 +69,31 @@ function writeCalendarPreview(dir, stem, record) {
     return finalPath;
 }
 
+// The voices named with no question (SAA-260 step 5, decision 2): their indexes,
+// kept on this Mac and never uploaded, so enrolment can leave them out (an
+// automatic name is not a confirmation). Written whole or not at all, as
+// writeAnswer. -> the path written.
+function writeVoiceDecision(dir, stem, voiceIndexes) {
+    const finalPath = path.join(dir, `voice-decision-${stem}.json`);
+    const tmpPath = `${finalPath}.tmp`;
+    const named = [...new Set((voiceIndexes || []).filter(Number.isInteger))].sort((a, b) => a - b);
+    fs.writeFileSync(tmpPath, JSON.stringify({ stem, named_automatically: named }) + '\n');
+    fs.renameSync(tmpPath, finalPath);
+    return finalPath;
+}
+
+// -> the indexes named automatically, [] when there is no file, or null when
+// there is one that can't be read (the caller decides what that means).
+function readVoiceDecision(dir, stem) {
+    let doc;
+    try {
+        doc = JSON.parse(fs.readFileSync(path.join(dir, `voice-decision-${stem}.json`), 'utf8'));
+    } catch (err) {
+        return err && err.code === 'ENOENT' ? [] : null;
+    }
+    return doc && Array.isArray(doc.named_automatically) ? doc.named_automatically.filter(Number.isInteger) : null;
+}
+
 // --- step 1 deferred: "Later" (SAA-197) -------------------------------------
 //
 // Closing the prompt's window without Save or Skip is Later, not Skip — the
@@ -314,6 +339,8 @@ module.exports = {
     writeInviteeNames,
     readInviteeNames,
     writeCalendarPreview,
+    writeVoiceDecision,
+    readVoiceDecision,
     writeLaterMarker,
     readLaterMarker,
     deleteLaterMarker,

@@ -118,7 +118,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { IDENTITY_WINDOW } = require('./identity-rules.js');
-const { pendingVoiceNamingStems } = require('./identity-answer.js');
+const { pendingVoiceNamingStems, pendingIdentityStems } = require('./identity-answer.js');
 const { STATEMENT_VERSION } = require('./voice-prints.js');
 
 const HERE = __dirname;
@@ -186,6 +186,22 @@ const PEOPLE = [
 // ways diarize ends with nothing to name, and the switch's own cases -----------
 // voices: 'none' (no voices file), 'ready' (there at open), 'late' (dropped
 // after the window is up), 'never' (still finding at Save).
+// A calendar call for the naming decision (SAA-260 step 5): two voices, each the
+// vector of one invitee's print, plus Dana invited with no voice and no print.
+function namingFixture({ talk = [600, 500], voiceVecs = [[1, 0, 0], [0, 1, 0]], plantPeople, invitees } = {}) {
+    const people = plantPeople || [{ id: P.ann, name: 'Ann Example', vec: [1, 0, 0] }, { id: P.bob, name: 'Bob Sample', vec: [0, 1, 0] }];
+    const ids = invitees || [P.ann, P.bob, P.dana];
+    const names = { [P.ann]: 'Ann Example', [P.bob]: 'Bob Sample', [P.dana]: 'Dana Lee' };
+    return {
+        voices: 'ready', talk, voiceVecs, printsOn: true, plantPeople: people, cachedSelf: HOST, pipelineDone: true,
+        triggerApp: { key: 'com.google.Chrome.helper', name: 'Google Chrome' },
+        preview: {
+            matched: true, title: 'Sync', named: ids.map((id) => names[id]), unnamed: [], eventId: 'evt-check-naming',
+            inviteePersonIds: ids, inviteePeople: ids.map((id) => ({ personId: id, name: names[id] })),
+        },
+    };
+}
+
 const FIXTURES = [
     {
         name: 'group6',
@@ -479,6 +495,48 @@ const FIXTURES = [
     },
     // The switch itself: unset, it opens nothing and logs nothing; a value it
     // can't use opens nothing and logs one line.
+    // --- SAA-260 step 5: the naming decision at stop -------------------------------
+    // Every voice is an invitee with a print, the scope is known (Chrome: work)
+    // and the host's name is cached: answered with no window. Dana is invited
+    // and has no voice: not a guest.
+    {
+        name: 'autoAnswer',
+        expectAuto: {
+            guests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Bob Sample', personId: P.bob }],
+            voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Bob Sample' }],
+        },
+        ...namingFixture(),
+    },
+    // The same call, with the answer unable to be written: asked instead, with
+    // nothing left half-written.
+    {
+        name: 'autoWriteFails', blockAnswerWrite: true,
+        expectAsked: { line: `naming-decision ${STEM}: answer not written (EISDIR), asking`, noFiles: true },
+        ...namingFixture(),
+    },
+    // The same call, whose earlier upload failed for good (a 422, not retried):
+    // the upload queue won't take the answer, so it is not kept and the member
+    // is asked; the call stays in the tray.
+    {
+        name: 'autoNotQueued', plantFailedUpload: true,
+        expectAsked: { line: `naming-decision ${STEM}: answer not written (NOT_QUEUED), asking`, noFiles: true, noPost: true },
+        ...namingFixture(),
+    },
+    // Someone not invited scores above the invitee (0.80 over 0.72): a
+    // suggestion, so the window opens.
+    {
+        name: 'uninvitedHigher',
+        expectAsked: { line: `naming-decision ${STEM}: prompt (voices_left) named=0 suggested=1 unnamed=0` },
+        ...namingFixture({
+            talk: [600], voiceVecs: [[1, 0, 0]],
+            plantPeople: [{ id: P.ann, name: 'Ann Example', vec: [0.72, 0, 0.693974] }, { id: P.gus, name: 'Gus Hollis', vec: [0.8, 0.6, 0] }],
+            invitees: [P.ann],
+        }),
+    },
+    // The app quits during the wait (voices still being found, the real 300 s
+    // cap): no window, nothing answered, and the call is left for the tray.
+    { name: 'quitDuringWait', voices: 'none', printsOn: true, waitCapMs: null, quitDuringWait: true, preview: null },
+
     { name: 'switchUnset', switchValue: null, expectNoWindow: true, expectSwitchLines: [] },
     { name: 'switchBadSuffix', switchValue: `${STEM}:bogus`, expectNoWindow: true,
         expectSwitchLines: ['[clipwise-recorder] check switch: nothing opened — not "<stem>", "<stem>:correct" or "<stem>:voices"'] },
@@ -840,7 +898,9 @@ function writeCapture(outdir, n, { triggerApp = { key: 'zoom', name: 'zoom.us' }
 // naming data, as a real diarize file holds embeddings (the window check's
 // control that none reaches the page). noClip: voice indexes with no clip, as
 // diarize leaves a voice it found no clean stretch for.
-function writeVoices(outdir, talk, { plant = false, noClip = [] } = {}) {
+// vecs (SAA-260 step 5): each voice's own vector in the diarize file, for the
+// naming decision to rank against a planted store.
+function writeVoices(outdir, talk, { plant = false, noClip = [], vecs = null } = {}) {
     const emb = plant ? { embedding: [0.125, -0.5, 0.75] } : {};
     const voices = talk.map((secs, i) => {
         if (noClip.includes(i + 1)) return { voiceIndex: i + 1, clipPaths: [], lines: [{ text: `line from voice ${i + 1}`, start: 10 * i + 1.5, end: 10 * i + 4.25 }], ...emb };
@@ -848,7 +908,7 @@ function writeVoices(outdir, talk, { plant = false, noClip = [] } = {}) {
         silentWav(clip);
         return { voiceIndex: i + 1, clipPaths: [clip], lines: [{ text: `line from voice ${i + 1}`, start: 10 * i + 1.5, end: 10 * i + 4.25 }], ...emb };
     });
-    fs.writeFileSync(path.join(outdir, `diarize-${STEM}.json`), JSON.stringify({ voices: talk.map((s, i) => ({ voiceIndex: i + 1, totalSeconds: s, ...emb })), segments: [] }));
+    fs.writeFileSync(path.join(outdir, `diarize-${STEM}.json`), JSON.stringify({ voices: talk.map((s, i) => ({ voiceIndex: i + 1, totalSeconds: s, ...emb, ...(vecs ? { embedding: vecs[i] } : {}) })), segments: [] }));
     fs.writeFileSync(path.join(outdir, `voices-${STEM}.json`), JSON.stringify({ voices, ...emb }));
 }
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
@@ -951,9 +1011,18 @@ async function runFixture(fx, n, ctx) {
     if (fx.cachedSelf) fs.writeFileSync(path.join(support, 'identity-self.json'), JSON.stringify({ name: fx.cachedSelf, set_at: new Date().toISOString() }) + '\n');
     writeCapture(outdir, n, fx.triggerApp !== undefined ? { triggerApp: fx.triggerApp } : {});
     const pipelinePath = path.join(outdir, `pipeline-${STEM}.json`);
+    // SAA-260 step 5: a capture decided at its stop has its voices, so its
+    // pipeline has finished, as a real one has once diarize is done; the upload
+    // queue then sends it (pipelineSettled). transcribe, classify and the pid
+    // are kept.
+    if (fx.pipelineDone) {
+        const doc = JSON.parse(fs.readFileSync(pipelinePath, 'utf8'));
+        doc.steps.diarize = { state: 'ok' };
+        fs.writeFileSync(pipelinePath, JSON.stringify(doc, null, 2) + '\n');
+    }
     let pipelineWritten = fs.readFileSync(pipelinePath, 'utf8');
     const failuresBefore = failures;
-    if (fx.voices === 'ready') writeVoices(outdir, fx.talk, { noClip: fx.noClip || [] });
+    if (fx.voices === 'ready') writeVoices(outdir, fx.talk, { noClip: fx.noClip || [], vecs: fx.voiceVecs || null });
     // Voice prints on: the setting the opt-in screen writes (voice-prints.js
     // enable), and nothing else; no store.
     if (fx.printsOn) {
@@ -970,6 +1039,30 @@ async function runFixture(fx, n, ctx) {
         const len = Math.sqrt(sum.reduce((s, x) => s + x * x, 0));
         const store = { version: 1, self: { sources, embedding: sum.map((x) => x / len), count: sources.length }, people: {} };
         wrapperCrypt(ctx, 'encrypt', storeFile, { json: JSON.stringify(store) });
+    }
+    // SAA-260 step 5: people's prints, each from one earlier call, so the
+    // naming decision has someone to rank this capture's voices against.
+    if (fx.plantPeople) {
+        const unit = (v) => { const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0)); return v.map((x) => x / n); };
+        const people = {};
+        for (const p of fx.plantPeople) {
+            const vec = unit(p.vec);
+            people[p.id] = { name: p.name, sources: [{ stem: '2026-10-30T10-00-00Z', voice: 1, vec }], embedding: vec, count: 1 };
+        }
+        wrapperCrypt(ctx, 'encrypt', storeFile, { json: JSON.stringify({ version: 1, self: null, people }) });
+    }
+    // An identity answer that can't be written (SAA-260 step 5): a folder where
+    // writeAnswer's temporary file goes.
+    if (fx.blockAnswerWrite) fs.mkdirSync(path.join(outdir, `identity-${STEM}.json.tmp`));
+    // An earlier upload of this capture that failed for good (SAA-260 step 5):
+    // main.js enqueueUpload won't queue it again.
+    if (fx.plantFailedUpload) {
+        const qdir = path.join(support, 'upload-queue');
+        fs.mkdirSync(qdir, { recursive: true });
+        fs.writeFileSync(path.join(qdir, `${STEM}.json`), JSON.stringify({
+            stem: STEM, state: 'failed', queuedAt: '2026-11-01T15:40:00.000Z', attempts: 1, nextAttemptAt: '2026-11-01T15:40:00.000Z',
+            lastStatus: 422, lastError: 'check', recordingId: null, sentAt: null, identityAcceptedAt: null,
+        }, null, 2) + '\n');
     }
     const identityFile = path.join(outdir, `identity-${STEM}.json`);
     if (fx.saved) fs.writeFileSync(identityFile, JSON.stringify(fx.saved, null, 2) + '\n');
@@ -997,6 +1090,13 @@ async function runFixture(fx, n, ctx) {
             }
             const value = fx.switchValue !== undefined ? fx.switchValue : fx.open ? `${STEM}:${fx.open}` : STEM;
             if (value !== null) env[SWITCH] = value;
+            // The stop prompt's wait (SAA-260 step 5): main.js's check-only cap,
+            // read only with the switch set, so a fixture whose voices are
+            // still being found opens after 2 s rather than 300. A fixture can
+            // give its own (waitCapMs), or none (null) to keep the real cap.
+            delete env.CLIPWISE_CHECK_WAIT_CAP_MS;
+            const cap = fx.waitCapMs !== undefined ? fx.waitCapMs : 2000;
+            if (cap !== null) env.CLIPWISE_CHECK_WAIT_CAP_MS = String(cap);
             return env;
         })(),
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -1020,6 +1120,55 @@ async function runFixture(fx, n, ctx) {
             await teamChecks(port, () => log, t, ctx.stub.state, path.join(root, 'dialogs.jsonl'));
             return;
         }
+        // SAA-260 step 5: the naming decision at stop.
+        const markerFile = path.join(outdir, `identity-later-${STEM}.json`);
+        const voiceNamesFile = path.join(outdir, `voice-names-${STEM}.json`);
+        const voiceDecisionFile = path.join(outdir, `voice-decision-${STEM}.json`);
+        const flowLines = () => log.split('\n').filter((l) => /naming-decision|prompt-flow|calendar-preview|check override/.test(l)).join(' | ');
+        if (fx.expectAuto) {
+            const line = `naming-decision ${STEM}: auto (all_named) named=2 suggested=0 unnamed=0`;
+            check(t(`main.js logs "${line}"`), !!(await waitFor(() => log.includes(line), 20000)), flowLines());
+            const post = await waitFor(() => stub.posts.find((p) => p.identity && p.voiceNames) || false, 15000);
+            const page = await connectPage(port, 3000);
+            check(t('no window opens'), !page, 'an identity window opened');
+            if (page) page.close();
+            const saved = readJson(identityFile);
+            check(t('the answer file holds the people named by voice, with their person ids, the scope (work) and the host\'s name'),
+                !!saved && JSON.stringify(saved.guests) === JSON.stringify(fx.expectAuto.guests) && saved.scope === 'work' && saved.self && saved.self.name === HOST,
+                JSON.stringify(saved));
+            const names = readJson(voiceNamesFile);
+            check(t('voice-names names each voice'), !!names && JSON.stringify(names.voices) === JSON.stringify(fx.expectAuto.voiceNames), JSON.stringify(names));
+            const vd = readJson(voiceDecisionFile);
+            check(t('voice-decision lists both voices as named automatically'), !!vd && JSON.stringify(vd.named_automatically) === '[1,2]', JSON.stringify(vd));
+            check(t('the later-marker is gone: the call is answered'), !fs.existsSync(markerFile));
+            check(t('POST /captures carries the same guests and voice names'),
+                !!post && JSON.stringify(post.identity.guests) === JSON.stringify(fx.expectAuto.guests) && JSON.stringify(post.voiceNames.voices) === JSON.stringify(fx.expectAuto.voiceNames),
+                JSON.stringify(post && { guests: post.identity.guests, voices: post.voiceNames.voices }));
+            check(t('an invitee with no voice (Dana) is not a guest in the upload'),
+                !!post && !JSON.stringify(post.identity.guests).includes(P.dana) && !JSON.stringify(post.identity.guests).includes('Dana Lee'),
+                JSON.stringify(post && post.identity.guests));
+            check(t('control: Dana was an invitee in the preview the decision read'), fx.preview.inviteePersonIds.includes(P.dana));
+            const scores = (() => { try { return fs.readFileSync(path.join(support, 'voice-prints', 'scores.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } })();
+            const decisions = scores.filter((l) => l.kind === 'decision' && l.stem === STEM);
+            check(t('the score log has one decision line per voice: named, why calendar'),
+                decisions.length === 2 && decisions.every((d) => d.outcome === 'named' && d.why === 'calendar'), JSON.stringify(decisions));
+            return;
+        }
+        if (fx.quitDuringWait) {
+            const asked = await waitFor(() => /calendar-preview \S+: \w+/.test(log), 20000);
+            await pause(4000);
+            const page = await connectPage(port, 1000);
+            check(t('during the wait (preview settled, voices still being found) no window is open'), !!asked && !page, flowLines());
+            if (page) page.close();
+            child.kill('SIGTERM');
+            await waitFor(() => exited !== null, 8000);
+            check(t('the app ended during the wait'), exited !== null);
+            check(t('nothing was decided or answered: no naming-decision line, no answer file'),
+                !/naming-decision/.test(log) && !fs.existsSync(identityFile), flowLines());
+            check(t('the later-marker stays, and the tray\'s list of unanswered calls holds this one'),
+                fs.existsSync(markerFile) && pendingIdentityStems(outdir).includes(STEM), JSON.stringify(pendingIdentityStems(outdir)));
+            return;
+        }
         if (fx.expectNoWindow) {
             // The app is up once its launch log reaches the update line; then a
             // window the switch opened would be on its way. Give it the same
@@ -1036,6 +1185,21 @@ async function runFixture(fx, n, ctx) {
         const page = await connectPage(port, 20000);
         check(t('the switch opens the identity window'), !!page, `exited=${exited}; log tail: ${log.split('\n').slice(-5).join(' | ')}`);
         if (!page) return;
+        if (fx.expectAsked) {
+            check(t(`main.js logs "${fx.expectAsked.line}", and the window opens`), log.includes(fx.expectAsked.line), flowLines());
+            if (fx.expectAsked.noFiles) {
+                check(t('nothing is left half-written: no answer, no voice-names, no voice-decision; the later-marker stays'),
+                    !fs.existsSync(identityFile) && !fs.existsSync(voiceNamesFile) && !fs.existsSync(voiceDecisionFile) && fs.existsSync(markerFile),
+                    JSON.stringify(fs.readdirSync(outdir).filter((f) => !f.endsWith('.wav'))));
+            }
+            if (fx.expectAsked.noPost) {
+                const entry = readJson(path.join(support, 'upload-queue', `${STEM}.json`));
+                check(t('nothing was sent, and the failed queue entry is as it was'),
+                    !stub.posts.some((p) => p.identity || p.voiceNames) && !!entry && entry.state === 'failed', JSON.stringify({ posts: stub.posts.length, entry }));
+            }
+            page.close();
+            return;
+        }
         check(t('the wrapper was not turned away by a single-instance lock'), !/another Clipwise is already running/.test(log));
         if (fx.hardening) {
             page.close();
@@ -1543,6 +1707,24 @@ async function runFixture(fx, n, ctx) {
     const switchUses = mainText.split('\n').filter((l) => l.includes(SWITCH) && !/^\s*\/\//.test(l));
     check(`main.js reads ${SWITCH} in one place`, switchUses.length === 1, switchUses.join(' | '));
     check(`control: the same count finds a second use planted in a copy`, `${mainText}\nprocess.env.${SWITCH};`.split('\n').filter((l) => l.includes(SWITCH) && !/^\s*\/\//.test(l)).length === switchUses.length + 1);
+
+    // SAA-260 step 5, decision 4 (a real recording can't start here: the start
+    // gate turns it away, so prompt-flow.js's own check drives the flow): main.js
+    // tells the flow when a capture starts recording and when it stops, in
+    // setState, which every start and stop goes through.
+    const setStateText = (src) => {
+        const i = src.indexOf('\nfunction setState(');
+        const j = src.indexOf('\n}\n', i);
+        return i < 0 ? '' : src.slice(i, j);
+    };
+    const hooks = (fn) => ({
+        started: /if \(next === 'recording' && prev !== 'recording' && prev !== 'stalled'\) flowStep\(\{ type: 'recording_started' \}\);/.test(fn),
+        stopped: /if \(next === 'stopped' && prev !== 'stopped'\) flowStep\(\{ type: 'recording_stopped' \}\);/.test(fn),
+    });
+    const h = hooks(setStateText(mainText));
+    check('main.js setState tells the prompt flow a recording started (entering recording, not from a stall) and stopped', h.started && h.stopped, JSON.stringify(h));
+    const hp = hooks(setStateText(mainText.replace("flowStep({ type: 'recording_started' });", '')));
+    check('control: the same reading misses the start event removed in a copy', !hp.started && hp.stopped, JSON.stringify(hp));
 
     // The item this run creates must not exist yet: one left by an earlier run is
     // not reused, and the teardown's "gone" then means this run removed it.

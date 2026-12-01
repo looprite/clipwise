@@ -260,6 +260,32 @@ const CASES = [
     // follows it to its call sites).
     ['control: case 7\'s reading catches a variable kind planted at a wrapper call and at a notify() call, in copies of main.js', () =>
         plantedWrapper.unkinded.some((s) => s.first === 'someKind') && plantedPlain.unkinded.some((s) => s.first === 'title')],
+    // Cases 16-17 (SAA-260 step 5): the naming decision's and the prompt flow's
+    // lines, from the checkout's log-lines.js. A fixture name, title and address
+    // are passed where a reason, an action or an error code goes, and must not
+    // come out; the voices are counted, never named.
+    ['SAA-260 step 5: the naming-decision and prompt-flow lines hold no name, title or address, and a word outside the fixed sets is "other"', () => {
+        const L = require('./log-lines.js');
+        const voices = [{ outcome: 'named', personId: 'id-1', name: GUEST }, { outcome: 'suggested', name: SELF }, { outcome: 'unnamed' }];
+        const lines = [
+            L.namingDecisionLine(STEM, true, 'all_named', voices),
+            L.namingDecisionLine(STEM, false, TITLE, voices),
+            L.namingAnswerFailedLine(STEM, { code: ADDRESS }),
+            L.namingAnswerFailedLine(STEM, { code: 'EISDIR', message: `${TITLE} ${GUEST}` }),
+            ...L.FLOW_ACTIONS.map((a) => L.promptFlowLine(STEM, a)),
+            L.promptFlowLine(STEM, GUEST),
+        ];
+        const text = lines.join('\n');
+        return [...NEEDLES, ADDRESS, '@'].every((n) => !text.includes(n))
+            && lines[0] === `[clipwise-recorder] naming-decision ${STEM}: auto (all_named) named=1 suggested=1 unnamed=1`
+            && lines[1].includes('prompt (other)') && lines[lines.length - 1].endsWith(': other')
+            && lines[2].endsWith('answer not written (error), asking') && lines[3].endsWith('answer not written (EISDIR), asking');
+    }],
+    ['control: the same scan finds a name and an address planted in a copy of those lines', () => {
+        const L = require('./log-lines.js');
+        const text = `${L.namingDecisionLine(STEM, true, 'all_named', [])}\n${GUEST} ${ADDRESS}`;
+        return text.includes(GUEST) && text.includes(ADDRESS) && text.includes('@');
+    }],
 ];
 let panelLog = null;
 

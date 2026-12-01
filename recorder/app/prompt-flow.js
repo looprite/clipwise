@@ -14,6 +14,8 @@
 //   { type: 'tick' }                  time passed (main.js's timer)
 //   { type: 'decided', token, prompt } naming-decision.js's answer
 //   { type: 'touched', token }        the member did something in its window
+//   { type: 'reopened', token }       the member opened a window for a call
+//                                     (tray, correction, voices): open, touched
 //   { type: 'closed', token }         its window closed (Save, Skip, Later)
 //   { type: 'recording_started' } / { type: 'recording_stopped' }
 // Actions, in the order to carry them out:
@@ -50,8 +52,10 @@
 
 const WAIT_CAP_MS = 300 * 1000;
 
-function initialState() {
-    return { waiting: [], queue: [], open: null, recording: false };
+// capMs: the wait's cap. WAIT_CAP_MS unless main.js passes the check-only
+// override (CLIPWISE_CHECK_WAIT_CAP_MS, read in main.js in one place).
+function initialState({ capMs = WAIT_CAP_MS } = {}) {
+    return { waiting: [], queue: [], open: null, recording: false, capMs };
 }
 
 function clone(s) {
@@ -60,6 +64,7 @@ function clone(s) {
         queue: [...s.queue],
         open: s.open ? { ...s.open } : null,
         recording: s.recording,
+        capMs: Number.isFinite(s.capMs) ? s.capMs : WAIT_CAP_MS,
     };
 }
 
@@ -102,7 +107,14 @@ function step(state, event, nowMs) {
         break;
     }
     case 'tick':
-        for (const w of [...s.waiting]) if (nowMs - w.stoppedAtMs >= WAIT_CAP_MS) finishWait(w, true);
+        for (const w of [...s.waiting]) if (nowMs - w.stoppedAtMs >= s.capMs) finishWait(w, true);
+        break;
+    case 'reopened':
+        // A window the member opened (the tray's item for a call, Change
+        // attendees…, Name voices…): open and touched, so a prompt that
+        // becomes due waits behind it. main.js opens one only when no window
+        // is open, so nothing is replaced; one that came anyway changes nothing.
+        if (!s.open) s.open = { token: ev.token, touched: true, hidden: false };
         break;
     case 'decided':
         if (ev.prompt) due(s, ev.token, actions);

@@ -75,8 +75,35 @@ function inviteeNamesFailedLine(stem, err) {
     return `[clipwise-recorder] invitee-names ${stem}: could not write — ${errCode(err)}`;
 }
 
+// The naming decision at stop (SAA-260 step 5): answered with no window, or
+// asked, why (naming-decision.js's fixed words), and the voices as counts. A
+// reason outside the fixed set is logged as "other".
+const DECISION_WHYS = ['all_named', 'no_voices', 'prints_off', 'scope_unknown', 'voices_left', 'self_unknown', 'no_name', 'answer_failed'];
+function namingDecisionLine(stem, auto, why, voices) {
+    const list = Array.isArray(voices) ? voices : [];
+    const count = (o) => list.filter((v) => v && v.outcome === o).length;
+    const w = DECISION_WHYS.includes(why) ? why : 'other';
+    return `[clipwise-recorder] naming-decision ${stem}: ${auto ? 'auto' : 'prompt'} (${w}) named=${count('named')} suggested=${count('suggested')} unnamed=${count('unnamed')}`;
+}
+
+function namingAnswerFailedLine(stem, err) {
+    return `[clipwise-recorder] naming-decision ${stem}: answer not written (${errCode(err)}), asking`;
+}
+
+// What the prompt flow did with a capture's window (prompt-flow.js actions).
+const FLOW_ACTIONS = ['show', 'hide', 'reveal', 'to_tray'];
+function promptFlowLine(stem, action) {
+    return `[clipwise-recorder] prompt-flow ${stem}: ${FLOW_ACTIONS.includes(action) ? action : 'other'}`;
+}
+
+// An error as a code word only (SAA-260 step 5): err.code when it looks like
+// one (EISDIR, ENOENT, NO_NAME), else err.name when that does, else "error".
+// Anything else passed as a code (an address, a title) never reaches the log.
+const ERR_CODE = /^[A-Z][A-Z0-9_]{0,31}$/;
 function errCode(err) {
-    return (err && (err.code || err.name)) || 'error';
+    if (err && typeof err.code === 'string' && ERR_CODE.test(err.code)) return err.code;
+    if (err && typeof err.name === 'string' && ERR_CODE.test(err.name)) return err.name;
+    return 'error';
 }
 
 module.exports = {
@@ -85,4 +112,5 @@ module.exports = {
     saveTranscriptSavedLine, saveTranscriptFailedLine,
     identityLine, voiceNamesLine,
     calendarPreviewLine, inviteeNamesLine, inviteeNamesFailedLine,
+    DECISION_WHYS, namingDecisionLine, namingAnswerFailedLine, FLOW_ACTIONS, promptFlowLine,
 };

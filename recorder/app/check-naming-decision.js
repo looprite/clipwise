@@ -273,6 +273,37 @@ function main() {
         return [before.size === 0 && after.size === 0 && left.length === 0, JSON.stringify({ after: [...after], left })];
     });
 
+    // --- what an answer with no window may name (planAutoAnswer) ---------------------
+    const nameOf = (id) => NAMES[id] || null;
+    const allNamed = () => nd.decideNaming({ ...base, calendar: calendarOf([NELL, OREN]), voices: [voice(1, r([NELL, 0.89])), voice(2, r([OREN, 0.84]))] });
+    add('37. a decision with one voice unnamed reaching the automatic answer is refused (not_all_named): the member is asked', () => {
+        const d = { prompt: false, why: 'all_named', voices: [
+            { voiceIndex: 1, outcome: 'named', personId: NELL, score: 0.89, why: 'calendar' },
+            { voiceIndex: 2, outcome: 'unnamed', personId: null, score: 0.4, why: 'below_cutoff' },
+        ] };
+        const p = nd.planAutoAnswer(d, nameOf);
+        return [p.refused === 'not_all_named' && !p.named, JSON.stringify(p)];
+    });
+    add('38. refused too: a suggestion left, a decision that asks, a named voice with no person id, and no voices at all', () => {
+        const sug = allNamed(); sug.voices[1] = { ...sug.voices[1], outcome: 'suggested' };
+        const asks = { ...allNamed(), prompt: true };
+        const noId = allNamed(); noId.voices[0] = { ...noId.voices[0], personId: null };
+        const none = { prompt: false, voices: [] };
+        const ps = [sug, asks, noId, none].map((d) => nd.planAutoAnswer(d, nameOf).refused);
+        return [ps.every((x) => x === 'not_all_named'), JSON.stringify(ps)];
+    });
+    add('39. refused when a named person has no name, or a name with an @ (no_name)', () => {
+        const a = nd.planAutoAnswer(allNamed(), (id) => (id === OREN ? null : NAMES[id]));
+        const b = nd.planAutoAnswer(allNamed(), (id) => (id === OREN ? 'oren@example.test' : NAMES[id]));
+        return [a.refused === 'no_name' && b.refused === 'no_name', JSON.stringify({ a, b })];
+    });
+    add('40. control: every voice named, each person with a name: the plan names them, by voice', () => {
+        const p = nd.planAutoAnswer(allNamed(), nameOf);
+        return [JSON.stringify(p) === JSON.stringify({ named: [
+            { voiceIndex: 1, personId: NELL, name: 'Nell Ardent' }, { voiceIndex: 2, personId: OREN, name: 'Oren Vasque' },
+        ] }), JSON.stringify(p)];
+    });
+
     for (const [name, fn] of cases) {
         if (!nd) { check(name, false, why); continue; }
         let result;

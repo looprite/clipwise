@@ -114,6 +114,37 @@ const OFFLINE = { searched: false, results: [] };
         return [path.basename(written) === `calendar-preview-${stem}.json` && JSON.stringify(names) === JSON.stringify([`calendar-preview-${stem}.json`])
             && JSON.stringify(doc) === '{"event_id":"evt-1"}', JSON.stringify({ names, doc })];
     });
+    // SAA-260 step 5, commit 6: the invitees the naming decision reads, and the
+    // file of voices named automatically.
+    const PA = '11111111-1111-4111-8111-111111111111';
+    const PB = '22222222-2222-4222-8222-222222222222';
+    checkFn('s: a matched reply with an event gives the invitees by id: ids as UUIDs once each, people only for kept ids with a name and no @, addresses counted once', () => {
+        const inv = ia.calendarInviteesFrom({
+            matched: true, eventId: 'evt-1', unnamed: [A, A.toUpperCase(), B, 'no-at'],
+            inviteePersonIds: [PA, PA, PB, 'not-a-uuid', 7],
+            inviteePeople: [{ personId: PA, name: ' Ann Example ' }, { personId: PB, name: 'b@example.test' }, { personId: 'not-a-uuid', name: 'Zed' }, { personId: PA, name: 'Ann Again' }],
+        });
+        return [JSON.stringify(inv) === JSON.stringify({ inviteePersonIds: [PA, PB], inviteePeople: [{ personId: PA, name: 'Ann Example' }], unnamedCount: 2 }), JSON.stringify(inv)];
+    });
+    checkFn('s: no match, a match with no event id (a server before step 5), or no reply body: no invitees (off the calendar)', () => {
+        const rs = [
+            ia.calendarInviteesFrom({ matched: false, eventId: null, inviteePersonIds: [PA] }),
+            ia.calendarInviteesFrom({ matched: true, inviteePersonIds: [PA] }),
+            ia.calendarInviteesFrom(null),
+        ];
+        return [rs.every((x) => x === null), JSON.stringify(rs)];
+    });
+    checkFn('s: voice-decision-<stem>.json holds the voices named automatically, once each, sorted; read back; none is [], unreadable is null', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-calendar-prefill-vd-'));
+        const stem = '2026-11-30T15-00-40Z';
+        const none = store.readVoiceDecision(dir, stem);
+        const written = store.writeVoiceDecision(dir, stem, [2, 1, 2, 'x']);
+        const back = store.readVoiceDecision(dir, stem);
+        fs.writeFileSync(written, '{not json');
+        const bad = store.readVoiceDecision(dir, stem);
+        return [path.basename(written) === `voice-decision-${stem}.json` && JSON.stringify(none) === '[]' && JSON.stringify(back) === '[1,2]' && bad === null,
+            JSON.stringify({ none, back, bad })];
+    });
     // main.js as text: the request is calendarPreviewBody's body, and a 200 reply
     // is kept before the late and window checks can return.
     const mainText = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');

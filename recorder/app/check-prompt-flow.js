@@ -183,7 +183,9 @@ function main() {
     };
     const randomRun = (seed, n) => {
         let x = seed >>> 0;
-        const rnd = (k) => { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; return x % k; };
+        // The high bits: an LCG's low bits repeat in short cycles, which once
+        // left whole event kinds out of the run.
+        const rnd = (k) => { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; return (x >>> 16) % k; };
         const tokens = ['A', 'B', 'C', 'D', 'E'];
         let s = pf.initialState();
         let now = 0;
@@ -194,8 +196,8 @@ function main() {
             const ev = [
                 { type: 'stopped', token: t }, { type: 'naming', token: t }, { type: 'preview', token: t }, { type: 'tick' },
                 { type: 'decided', token: t, prompt: rnd(4) > 0 }, { type: 'touched', token: t }, { type: 'closed', token: t },
-                { type: 'recording_started' }, { type: 'recording_stopped' },
-            ][rnd(9)];
+                { type: 'recording_started' }, { type: 'recording_stopped' }, { type: 'reopened', token: t },
+            ][rnd(10)];
             now += rnd(120000);
             const r = pf.step(s, ev, now);
             for (const a of r.actions) if (a.do in kinds) kinds[a.do]++;
@@ -219,6 +221,22 @@ function main() {
     });
     add('23. control: the same test finds a step planted with show:A and to_tray:A', () =>
         [same(conflicts([{ do: 'reveal', token: 'A' }, { do: 'to_tray', token: 'A' }]), ['A']) && conflicts([{ do: 'to_tray', token: 'A' }, { do: 'show', token: 'B' }]).length === 0, '']);
+
+    // --- the cap passed in, and windows the member opens (SAA-260 step 5, commit 6) -------
+    add('24. a cap passed in (the check-only override) is the one the wait uses; with none, 300 s', () => {
+        const short = run([[{ type: 'stopped', token: 'A' }, 0], [{ type: 'tick' }, 1999], [{ type: 'tick' }, 2000]], pf.initialState({ capMs: 2000 }));
+        const usual = run([[{ type: 'stopped', token: 'A' }, 0], [{ type: 'tick' }, 2000]]);
+        return [same(short.out, ['decide:A:capped']) && same(usual.out, []) && pf.initialState().capMs === 300000, JSON.stringify({ short: short.out, usual: usual.out })];
+    });
+    add('25. a window the member opened is open and touched: a prompt that becomes due waits, and shows when it closes', () => {
+        const r = run([[{ type: 'reopened', token: 'R' }], [{ type: 'decided', token: 'B', prompt: true }]]);
+        const after = run([[{ type: 'closed', token: 'R' }]], r.s);
+        return [same(r.out, []) && same(r.s.queue, ['B']) && r.s.open.touched && same(after.out, ['show:B']), JSON.stringify({ r: r.out, after: after.out })];
+    });
+    add('26. control: a reopen while a prompt is open changes nothing', () => {
+        const r = run([[{ type: 'decided', token: 'A', prompt: true }], [{ type: 'reopened', token: 'R' }]]);
+        return [same(r.out, ['show:A']) && r.s.open.token === 'A' && !r.s.open.touched, JSON.stringify(r)];
+    });
 
     // --- purity ---------------------------------------------------------------------------
     add('21. step leaves the state it was given as it was', () => {

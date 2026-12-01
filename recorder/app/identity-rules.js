@@ -243,6 +243,27 @@ function calendarPreviewRecordFrom(json) {
     return typeof id === 'string' && id.length > 0 && id.length <= MAX_EVENT_ID ? { event_id: id } : null;
 }
 
+// The preview's invitees as the naming decision reads them (SAA-260 step 5,
+// naming-decision.js's calendar): { inviteePersonIds, inviteePeople:
+// [{ personId, name }], unnamedCount }, or null when the reply is not a match
+// with an event (off the calendar). Ids are kept only as UUIDs, once each; a
+// person is kept only for a kept id, with a name holding no @; unnamedCount is
+// the reply's addresses, once each.
+function calendarInviteesFrom(json) {
+    if (!json || json.matched !== true || typeof json.eventId !== 'string' || !json.eventId) return null;
+    const ids = [...new Set((Array.isArray(json.inviteePersonIds) ? json.inviteePersonIds : []).filter(isUuid))];
+    const seen = new Set();
+    const people = [];
+    for (const p of Array.isArray(json.inviteePeople) ? json.inviteePeople : []) {
+        const name = p && typeof p.name === 'string' ? p.name.trim() : '';
+        if (!p || !ids.includes(p.personId) || seen.has(p.personId) || !name || hasAt(name)) continue;
+        seen.add(p.personId);
+        people.push({ personId: p.personId, name });
+    }
+    const unnamed = new Set((Array.isArray(json.unnamed) ? json.unnamed : []).filter((e) => typeof e === 'string' && hasAt(e)).map((e) => e.trim().toLowerCase()));
+    return { inviteePersonIds: ids, inviteePeople: people, unnamedCount: unnamed.size };
+}
+
 const INVITEE_NAMES_VERSION = 1;
 
 // What the member typed for invitees the calendar could not name, for POST
@@ -616,6 +637,7 @@ return {
     calendarPrefillFrom,
     calendarPreviewBody,
     calendarPreviewRecordFrom,
+    calendarInviteesFrom,
     isUuid,
     LARGE_CALL_INVITEES,
     peopleField,
