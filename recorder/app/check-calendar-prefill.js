@@ -569,6 +569,28 @@ checkFn('v: the voice-names answer names each voice or leaves it null, nothing g
     }
     check('t: build-app.sh copies people-name.js beside them (identity-rules.js requires it, the page loads it)',
         build.includes('cp "$APP_SRC/people-name.js" "$C/Resources/app/people-name.js"'));
+    {
+        // SAA-260 step 5: every module main.js requires by relative path, and
+        // every one those require, is copied into the bundle (a bundle missing
+        // one fails to launch). naming-decision.js and prompt-flow.js are new.
+        const requiresOf = (src) => [...src.matchAll(/require\('\.\/([a-z0-9-]+\.js)'\)/g)].map((m) => m[1]);
+        const unbundled = (buildText) => {
+            const seen = new Set();
+            const todo = requiresOf(main);
+            while (todo.length) {
+                const f = todo.shift();
+                if (seen.has(f)) continue;
+                seen.add(f);
+                try { todo.push(...requiresOf(fs.readFileSync(path.join(__dirname, f), 'utf8'))); } catch {}
+            }
+            return { seen: [...seen], missing: [...seen].filter((f) => !buildText.includes(`cp "$APP_SRC/${f}" "$C/Resources/app/${f}"`)) };
+        };
+        const u = unbundled(build);
+        check(`t: build-app.sh copies every module main.js requires, and theirs (${u.seen.length}, naming-decision.js and prompt-flow.js among them)`,
+            u.missing.length === 0 && u.seen.includes('naming-decision.js') && u.seen.includes('prompt-flow.js'), u.missing.join(', '));
+        const planted = unbundled(build.replace('cp "$APP_SRC/prompt-flow.js" "$C/Resources/app/prompt-flow.js"\n', ''));
+        check('t: control: the same reading finds prompt-flow.js missing from a copy of build-app.sh without its line', JSON.stringify(planted.missing) === '["prompt-flow.js"]', planted.missing.join(', '));
+    }
     check('t: identity.html sends inviteeNames from the people field, outside the identity answer fields',
         /inviteeNames: ia\.inviteePairs\(field\)/.test(html));
     check('t: identity.html sends guests from the people field', /guests: ia\.answerGuests\(field\)/.test(html));

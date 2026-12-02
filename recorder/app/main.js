@@ -168,15 +168,16 @@ const DETECT_PROMPT_EXPIRY_MS = (() => {
     return n;
 })();
 
-// The stop prompt's wait (SAA-260 step 5) as this process uses it:
-// prompt-flow.js's WAIT_CAP_MS, unless the identity window check's switch
-// (CLIPWISE_CHECK_PROMPT_STEM) is set AND CLIPWISE_CHECK_WAIT_CAP_MS gives a
-// whole number of milliseconds from 500 up to WAIT_CAP_MS, so the check's
-// fixtures don't each wait five minutes. Without the switch the override is
-// not read at all. Read once, at launch; when it applies, one line says so.
 // The identity window check's switch, read here and nowhere else (see
 // openIdentityWindowForCheck). Unset in normal use.
 const CHECK_PROMPT_STEM = process.env.CLIPWISE_CHECK_PROMPT_STEM || null;
+
+// The stop prompt's wait (SAA-260 step 5) as this process uses it:
+// prompt-flow.js's WAIT_CAP_MS, unless the identity window check's switch
+// (CHECK_PROMPT_STEM) is set AND CLIPWISE_CHECK_WAIT_CAP_MS gives a whole
+// number of milliseconds from 500 up to WAIT_CAP_MS, so the check's fixtures
+// don't each wait five minutes. Without the switch the override is not read at
+// all. Read once, at launch; when it applies, one line says so.
 const PROMPT_WAIT_CAP_MS = (() => {
     if (!CHECK_PROMPT_STEM) return promptFlow.WAIT_CAP_MS;
     const raw = process.env.CLIPWISE_CHECK_WAIT_CAP_MS;

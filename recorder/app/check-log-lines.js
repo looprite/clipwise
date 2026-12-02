@@ -32,7 +32,7 @@ const fromRev = (file) => execFileSync('git', ['show', `${REV}:recorder/app/${fi
 const SRC = REV ? fromRev('main.js') : fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const BUILD = REV ? fromRev('build-app.sh') : fs.readFileSync(path.join(__dirname, 'build-app.sh'), 'utf8');
 
-const SELF = 'Yvette Quillfeather';
+const SELF = 'Odile Brackenridge';
 const GUEST = 'Desmond Arkwright';
 const TITLE = 'Made-Up Sync Orchard Review';
 const NEEDLES = [SELF, GUEST, TITLE];

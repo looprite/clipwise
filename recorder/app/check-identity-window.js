@@ -1280,8 +1280,12 @@ async function runFixture(fx, n, ctx) {
             const rows = await waitFor(async () => { const a = await rowState(1); const b = await rowState(2); return a && b ? [a, b] : false; }, 10000);
             const pre = Object.keys(want.prefilled).length;
             const sug = Object.keys(want.suggested).length;
+            // Waited for, not read once: the lines come through the app's stderr
+            // pipe, which can arrive after the page has drawn the rows.
+            const startLines = await waitFor(() => log.includes(`identity ${STEM}: voices pre-filled ${pre}, suggested ${sug}`)
+                && log.includes(`identity ${STEM}: stop window shown with focus`), 8000);
             check(t(`main.js logs "voices pre-filled ${pre}, suggested ${sug}", and the manual stop's window was shown with focus`),
-                log.includes(`identity ${STEM}: voices pre-filled ${pre}, suggested ${sug}`) && log.includes(`identity ${STEM}: stop window shown with focus`), flowLines());
+                !!startLines, log.split('\n').filter((l) => /voices pre-filled|stop window shown|naming-decision/.test(l)).join(' | '));
             check(t(`the named voice arrives chosen on its row (${JSON.stringify(want.prefilled)}), with no chip; its person is on the field with their person id`),
                 !!rows && rows[0].chosen === want.prefilled[1] && rows[0].suggestion === null
                     && (await fieldChips()).some((c) => c.name === want.prefilled[1] && c.personId === P.ann),

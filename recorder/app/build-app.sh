@@ -254,6 +254,10 @@ cp "$APP_SRC/day-logs.js" "$C/Resources/app/day-logs.js"
 cp "$APP_SRC/capture-payload.js" "$C/Resources/app/capture-payload.js"
 cp "$APP_SRC/voice-prints.js" "$C/Resources/app/voice-prints.js"
 cp "$APP_SRC/voice-match.js" "$C/Resources/app/voice-match.js"
+# The naming decision at stop and the stop prompt's flow (SAA-260 step 5);
+# main.js requires both by relative path.
+cp "$APP_SRC/naming-decision.js" "$C/Resources/app/naming-decision.js"
+cp "$APP_SRC/prompt-flow.js" "$C/Resources/app/prompt-flow.js"
 cp "$APP_SRC/voice-prints.html" "$C/Resources/app/voice-prints.html"
 # Its script and its preload (SAA-243 window hardening), beside the page.
 cp "$APP_SRC/voice-prints-page.js" "$C/Resources/app/voice-prints-page.js"
