@@ -130,15 +130,20 @@ function isPersonId(x) {
 //   mapping    the server's `people`: { voices: [{ voiceIndex, personId }], them }
 //   guestCount how many guests the capture's answer names
 //   self       the member's own print (a unit vector) or null
+//   automatic  the voice indexes named with no question (SAA-260 step 5,
+//              voice-decision-<stem>.json): refused, named_automatically. An
+//              automatic name is not a confirmation
 // -> { enrol: [{ voice, voiceIndex, personId, vec }], refused: [{ voice, reason }] }
 // voice is the voice's index, or 'them' for the 1:1 track.
-function decideEnrolment({ voices, mapping, guestCount, self }) {
+function decideEnrolment({ voices, mapping, guestCount, self, automatic = [] }) {
+    const auto = new Set(Array.isArray(automatic) ? automatic : []);
     const enrol = [];
     const refused = [];
     const byIndex = new Map((Array.isArray(voices) ? voices : []).map((v) => [v.voiceIndex, v]));
     const mapped = Array.isArray(mapping && mapping.voices) ? mapping.voices.filter((m) => m && Number.isInteger(m.voiceIndex) && isPersonId(m.personId)) : [];
     const selfScore = (vec) => (self ? cosine(vec, self) : null);
     const consider = (voice, voiceIndex, personId, embedding) => {
+        if (auto.has(voiceIndex)) return refused.push({ voice, reason: 'named_automatically' });
         const vec = normalise(embedding);
         if (!vec) return refused.push({ voice, reason: 'no_embedding' });
         const s = selfScore(vec);
@@ -153,7 +158,13 @@ function decideEnrolment({ voices, mapping, guestCount, self }) {
     const mappedIndexes = new Set(mapped.map((m) => m.voiceIndex));
     const them = mapping && isPersonId(mapping.them) && mapped.length === 0 ? mapping.them : null;
     if (them) {
-        if (byIndex.size === 0) refused.push({ voice: 'them', reason: 'no_diarize_voice' });
+        // Any voice of the call named with no question (SAA-260 step 5): the
+        // guest is not enrolled through `them` either. The one voice of a 1:1
+        // call is accounted for by this line, not also as no_person.
+        if (auto.size > 0) {
+            if (byIndex.size === 1) mappedIndexes.add([...byIndex.keys()][0]);
+            refused.push({ voice: 'them', reason: 'named_automatically' });
+        } else if (byIndex.size === 0) refused.push({ voice: 'them', reason: 'no_diarize_voice' });
         else if (byIndex.size > 1) refused.push({ voice: 'them', reason: 'them_is_several_voices' });
         else if (guestCount !== 1) refused.push({ voice: 'them', reason: 'them_not_one_guest' });
         else {
@@ -446,7 +457,13 @@ function createVoicePrints({ supportDir, outdir, encrypt, decrypt, now = () => n
     // The server's mapping for one capture -> its contributions, replacing
     // whatever that capture contributed before. Appends one `confirmed` line
     // per voice to the score log, the ground truth for setting a cut-off.
-    function enrolFromMapping(stem, mapping) {
+    // automatic (SAA-260 step 5): main.js's readVoiceDecision for the capture,
+    // the voices named with no question, which are refused (decideEnrolment).
+    // null means the file is there and can't be read: which voices the member
+    // confirmed is then unknown, so nothing from this call is enrolled or
+    // counted (each voice refused, decision_unreadable), and what it
+    // contributed before is taken out as usual.
+    function enrolFromMapping(stem, mapping, { automatic = [] } = {}) {
         if (!isEnabled()) return { skipped: 'off' };
         if (!STEM.test(stem)) return { skipped: 'bad_stem' };
         const diarized = readJsonIn(outdir, `diarize-${stem}.json`);
@@ -455,9 +472,14 @@ function createVoicePrints({ supportDir, outdir, encrypt, decrypt, now = () => n
         const voiceNames = readJsonIn(outdir, `voice-names-${stem}.json`);
         const guests = (identity && Array.isArray(identity.guests) ? identity.guests : []).map((g) => cleanName(g && g.name)).filter(Boolean);
         const store = load();
-        const { enrol, refused } = decideEnrolment({
+        const decided = decideEnrolment({
             voices: diarized.voices, mapping, guestCount: guests.length, self: store.self ? store.self.embedding : null,
+            automatic: automatic || [],
         });
+        const enrol = automatic === null ? [] : decided.enrol;
+        const refused = automatic === null
+            ? [...decided.enrol.map((e) => ({ voice: e.voice, reason: 'decision_unreadable' })), ...decided.refused]
+            : decided.refused;
         const nameFor = (e) => {
             if (e.voice === 'them') return guests[0] || null;
             const entry = (voiceNames && Array.isArray(voiceNames.voices) ? voiceNames.voices : []).find((v) => v && v.voiceIndex === e.voiceIndex);

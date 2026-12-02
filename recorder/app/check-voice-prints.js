@@ -1020,6 +1020,91 @@ function main() {
         return [ok, JSON.stringify({ before, offNow, removed: r.skipped ? r : { profiles: r.profiles, tally: r.tally, scores: r.scores }, gone, statement: pageStatement && pageStatement.version })];
     });
 
+    // --- SAA-260 step 5, decision 2: an automatic name is not a confirmation ---
+    // automatic: main.js's readVoiceDecision for the call ([] no file, null an
+    // unreadable one). Ann and Bob each have a first call (firstCall), so a
+    // confirmed voice makes a print.
+    const confirmedOf = (vp, stem) => vp.readScoreLines().filter((l) => l.kind === 'confirmed' && l.stem === stem)
+        .map((l) => ({ voice: l.voice, personId: l.personId, reason: l.reason || null }));
+    const twoVoices = (fx) => capture(fx, STEM1, { voices: [v(1, annCall(1)), v(2, BOB)], guests: ['Ann Example', 'Bob Example'],
+        voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Bob Example' }] });
+    const twoMapping = { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_BOB }], them: null };
+    add('76. a voice named automatically is refused, named_automatically: no print, nothing counted; the other voice, confirmed, enrols', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN, P_BOB);
+        twoVoices(fx);
+        const r = vp.enrolFromMapping(STEM1, twoMapping, { automatic: [1] });
+        const people = vp.listProfiles().people.map((p) => p.personId);
+        const c = confirmedOf(vp, STEM1);
+        return [r.enrolled === 1 && !people.includes(P_ANN) && people.includes(P_BOB)
+            && JSON.stringify(c) === JSON.stringify([{ voice: 2, personId: P_BOB, reason: null }, { voice: 1, personId: null, reason: 'named_automatically' }]),
+            JSON.stringify({ r, people, c })];
+    });
+    add('77. control: the same call with no voice-decision file ([]) enrols both', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN, P_BOB);
+        twoVoices(fx);
+        const r = vp.enrolFromMapping(STEM1, twoMapping, { automatic: [] });
+        return [r.enrolled === 2 && confirmedOf(vp, STEM1).every((l) => !l.reason), JSON.stringify(r)];
+    });
+    const oneOnOne = (fx) => capture(fx, STEM1, { voices: [v(1, annCall(1))], guests: ['Ann Example'] });
+    const themMapping = { voices: [], them: P_ANN };
+    add('78. a 1:1 call whose one voice was named automatically: the guest is not enrolled through them either (named_automatically), nothing counted', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN);
+        oneOnOne(fx);
+        const r = vp.enrolFromMapping(STEM1, themMapping, { automatic: [1] });
+        const c = confirmedOf(vp, STEM1);
+        return [r.enrolled === 0 && r.deferred === 0 && !vp.listProfiles().people.some((p) => p.personId === P_ANN)
+            && JSON.stringify(c) === JSON.stringify([{ voice: 'them', personId: null, reason: 'named_automatically' }]), JSON.stringify({ r, c })];
+    });
+    add('79. them is refused whenever any voice of the call is listed as automatic, even one that is not this call\'s single voice', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN);
+        oneOnOne(fx);
+        const r = vp.enrolFromMapping(STEM1, themMapping, { automatic: [2] });
+        return [r.enrolled === 0 && confirmedOf(vp, STEM1).some((l) => l.voice === 'them' && l.reason === 'named_automatically'), JSON.stringify({ r, c: confirmedOf(vp, STEM1) })];
+    });
+    add('80. control: the same 1:1 call with no voice-decision file enrols Ann through them', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN);
+        oneOnOne(fx);
+        const r = vp.enrolFromMapping(STEM1, themMapping, { automatic: [] });
+        return [r.enrolled === 1 && vp.listProfiles().people.some((p) => p.personId === P_ANN), JSON.stringify(r)];
+    });
+    add('81. an unreadable voice-decision file (null): nothing from the call is enrolled or counted, every voice and them refused, and what it gave before is taken out', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN, P_BOB);
+        twoVoices(fx);
+        vp.enrolFromMapping(STEM1, twoMapping, { automatic: [] });
+        const before = vp.listProfiles().people.filter((p) => p.personId === P_ANN || p.personId === P_BOB).map((p) => p.count);
+        const r = vp.enrolFromMapping(STEM1, twoMapping, { automatic: null });
+        const after = vp.listProfiles().people.filter((p) => p.personId === P_ANN || p.personId === P_BOB).map((p) => p.count);
+        const lines = vp.readScoreLines().filter((l) => l.kind === 'confirmed' && l.stem === STEM1);
+        const last = lines.slice(-2);
+        const tally = tallyOf(vp);
+        const counted = tally && tally.people ? Object.values(tally.people).some((stems) => stems.includes(STEM1)) : false;
+        // The 1:1 form too: them refused as well.
+        const fx2 = fixture();
+        const vp2 = on(fx2);
+        firstCall(fx2, vp2, P_ANN);
+        oneOnOne(fx2);
+        const r2 = vp2.enrolFromMapping(STEM1, themMapping, { automatic: null });
+        const c2 = confirmedOf(vp2, STEM1);
+        // Their prints held this call's voices alone (count 1), so taking the
+        // call's contributions out leaves none.
+        return [r.enrolled === 0 && r.deferred === 0 && r.removed === 2 && JSON.stringify(before) === '[1,1]' && JSON.stringify(after) === '[]'
+            && last.every((l) => l.personId === null && l.reason === 'decision_unreadable') && !counted
+            && r2.enrolled === 0 && JSON.stringify(c2) === JSON.stringify([{ voice: 'them', personId: null, reason: 'decision_unreadable' }]),
+            JSON.stringify({ r, before, after, last, counted, r2, c2 })];
+    });
+
     for (const [name, fn] of cases) {
         const needsModule = !/^(2[2-5]|39|4[0-2]|5[1-4]|64|6[7-8]|7[0-2])\./.test(name);
         if (needsModule && !mod) { check(name, false, why); continue; }

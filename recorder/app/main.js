@@ -25,7 +25,7 @@ const {
     buildVoiceNamesDoc, assignVoice, peopleField, addPerson, answerGuests,
 } = require('./identity-rules.js');
 const {
-    writeAnswer, readAnswer, writeInviteeNames, writeCalendarPreview, writeVoiceDecision,
+    writeAnswer, readAnswer, writeInviteeNames, writeCalendarPreview, writeVoiceDecision, readVoiceDecision, removeVoiceDecision,
     writeLaterMarker, readLaterMarker, deleteLaterMarker,
     recentPendingIdentityStems,
     writeVoiceNamesAnswer, readNamingData, recentPendingVoiceNamingStems,
@@ -1412,9 +1412,14 @@ function voicePrintsAfterPipeline(stem) {
 }
 
 // After a send the server answered 200 or 201: its person ids for the voices.
+// The voices named with no question (SAA-260 step 5, decision 2) are left out:
+// readVoiceDecision's list, or null for a file that can't be read, which
+// enrols nothing from the call (voice-prints.js enrolFromMapping).
 function voicePrintsAfterSend(stem, people) {
     try {
-        const r = voicePrints().enrolFromMapping(stem, people);
+        const automatic = readVoiceDecision(OUTDIR, stem);
+        if (automatic === null) console.error(`[clipwise-recorder] voice prints ${stem}: voice-decision unreadable — nothing enrolled from this call`);
+        const r = voicePrints().enrolFromMapping(stem, people, { automatic });
         if (!r.skipped) console.error(`[clipwise-recorder] voice prints ${stem}: enrolled ${r.enrolled}, counted ${r.deferred}, refused ${r.refused}, replaced ${r.removed}`);
         sendVoicePrintsData();
     } catch (err) {
@@ -5340,6 +5345,14 @@ function registerIdentityIpc() {
             }
         }
 
+        // The member saved this call themselves (SAA-260 step 5): every name on
+        // it is confirmed now, so names that were automatic may enrol. Before
+        // the upload, whose reply is what enrols.
+        try {
+            if (removeVoiceDecision(OUTDIR, capture.stem)) console.error(`[clipwise-recorder] voice prints ${capture.stem}: automatic names confirmed by the member's save`);
+        } catch (err) {
+            console.error(`[clipwise-recorder] voice prints ${capture.stem}: voice-decision not removed (${err.code || err.name})`);
+        }
         // The answer goes with the capture; the server applies it (SAA-227).
         if (wrote) uploadAnswer(capture.stem);
         console.error(`[clipwise-recorder] identity ${capture.stem}: saved (${mode})${wrote ? ', sent with the upload queue' : ', nothing to send'}`);

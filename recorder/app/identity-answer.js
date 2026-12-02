@@ -82,6 +82,15 @@ function writeVoiceDecision(dir, stem, voiceIndexes) {
     return finalPath;
 }
 
+// The member has saved the voices' names in the window: what was automatic is
+// now confirmed, and the file goes. -> true when one was removed.
+function removeVoiceDecision(dir, stem) {
+    const file = path.join(dir, `voice-decision-${stem}.json`);
+    if (!fs.existsSync(file)) return false;
+    fs.rmSync(file, { force: true });
+    return true;
+}
+
 // -> the indexes named automatically, [] when there is no file, or null when
 // there is one that can't be read (the caller decides what that means).
 function readVoiceDecision(dir, stem) {
@@ -341,6 +350,7 @@ module.exports = {
     writeCalendarPreview,
     writeVoiceDecision,
     readVoiceDecision,
+    removeVoiceDecision,
     writeLaterMarker,
     readLaterMarker,
     deleteLaterMarker,

@@ -501,6 +501,9 @@ const FIXTURES = [
     // and has no voice: not a guest.
     {
         name: 'autoAnswer',
+        // Commit 8: the server puts Ann and Bob on the voices; named
+        // automatically, neither is enrolled.
+        stubPeople: { voices: [{ voiceIndex: 1, personId: P.ann }, { voiceIndex: 2, personId: P.bob }], them: null },
         expectAuto: {
             guests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Bob Sample', personId: P.bob }],
             voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Bob Sample' }],
@@ -550,6 +553,23 @@ const FIXTURES = [
             voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Gus Hollis' }],
             guests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Gus Hollis', personId: P.gus }] },
         ...namingFixture({ plantPeople: [{ id: P.ann, name: 'Ann Example', vec: [1, 0, 0] }, { id: P.gus, name: 'Gus Hollis', vec: [0, 1, 0] }], invitees: [P.ann] }),
+    },
+    // Commit 8: a call answered automatically (its answer, voice names and
+    // voice-decision file on disk), then corrected by the member: the Save
+    // confirms every name, the file goes, and the next enrolment enrols both.
+    {
+        name: 'correctAfterAuto', open: 'correct', expectConfirmedSave: true,
+        plantVoiceDecision: [1, 2],
+        plantVoiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Bob Sample' }],
+        saved: {
+            identity_version: 2, recording_id: 'CHECK-WINDOW-auto', stem: STEM, answered_at: '2026-11-01T15:45:00.000Z',
+            self: { name: HOST, source: 'account_display_name' },
+            guests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Bob Sample', personId: P.bob }],
+            scope: 'work',
+        },
+        stubPeople: { voices: [{ voiceIndex: 1, personId: P.ann }, { voiceIndex: 2, personId: P.bob }], them: null },
+        ...namingFixture(),
+        preview: null,
     },
     // An auto-stop's window floats on top too, and opens without focus.
     { name: 'autoStopOnTop', switchValue: `${STEM}:auto`, voices: 'none', preview: null, expectAutoStopWindow: true },
@@ -624,7 +644,7 @@ function startStub() {
             }
             if (req.method === 'POST' && url.pathname === '/captures') {
                 try { state.posts.push(JSON.parse(body)); } catch { state.posts.push({ unparsed: true }); }
-                return send(res, 201, { recordingId: 'rec-check', people: { voices: {}, them: null } });
+                return send(res, 201, { recordingId: 'rec-check', people: state.peopleReply || { voices: {}, them: null } });
             }
             // SAA-348: the team window's list, Add and Remove (the team fixture).
             if (req.method === 'GET' && url.pathname === '/captures/members/notice') return send(res, 200, { members: state.teamMembers });
@@ -1071,6 +1091,9 @@ async function runFixture(fx, n, ctx) {
         }
         wrapperCrypt(ctx, 'encrypt', storeFile, { json: JSON.stringify({ version: 1, self: null, people }) });
     }
+    // Commit 8: what an automatic answer leaves on disk besides the answer.
+    if (fx.plantVoiceDecision) fs.writeFileSync(path.join(outdir, `voice-decision-${STEM}.json`), JSON.stringify({ stem: STEM, named_automatically: fx.plantVoiceDecision }) + '\n');
+    if (fx.plantVoiceNames) fs.writeFileSync(path.join(outdir, `voice-names-${STEM}.json`), JSON.stringify({ voice_names_version: 1, stem: STEM, answered_at: '2026-11-01T15:45:00.000Z', voices: fx.plantVoiceNames }) + '\n');
     // An identity answer that can't be written (SAA-260 step 5): a folder where
     // writeAnswer's temporary file goes.
     if (fx.blockAnswerWrite) fs.mkdirSync(path.join(outdir, `identity-${STEM}.json.tmp`));
@@ -1094,6 +1117,8 @@ async function runFixture(fx, n, ctx) {
     stub.posts = [];
     stub.peopleAsks = [];
     stub.previewBodies = [];
+    // SAA-260 step 5, commit 8: the person ids the server puts on the voices.
+    stub.peopleReply = fx.stubPeople || null;
 
     const port = await freePort();
     let log = '';
@@ -1145,6 +1170,7 @@ async function runFixture(fx, n, ctx) {
         const voiceNamesFile = path.join(outdir, `voice-names-${STEM}.json`);
         const voiceDecisionFile = path.join(outdir, `voice-decision-${STEM}.json`);
         const flowLines = () => log.split('\n').filter((l) => /naming-decision|prompt-flow|calendar-preview|check override/.test(l)).join(' | ');
+        const readScores = () => { try { return fs.readFileSync(path.join(support, 'voice-prints', 'scores.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
         if (fx.expectAuto) {
             const line = `naming-decision ${STEM}: auto (all_named) named=2 suggested=0 unnamed=0`;
             check(t(`main.js logs "${line}"`), !!(await waitFor(() => log.includes(line), 20000)), flowLines());
@@ -1168,10 +1194,37 @@ async function runFixture(fx, n, ctx) {
                 !!post && !JSON.stringify(post.identity.guests).includes(P.dana) && !JSON.stringify(post.identity.guests).includes('Dana Lee'),
                 JSON.stringify(post && post.identity.guests));
             check(t('control: Dana was an invitee in the preview the decision read'), fx.preview.inviteePersonIds.includes(P.dana));
-            const scores = (() => { try { return fs.readFileSync(path.join(support, 'voice-prints', 'scores.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } })();
+            // Commit 8: the server's reply put Ann and Bob on the voices; named
+            // automatically, neither is enrolled or counted.
+            const enrolLine = await waitFor(() => log.split('\n').find((l) => l.includes(`voice prints ${STEM}: enrolled`)) || false, 15000);
+            check(t('enrolment from the reply enrols neither automatic name: "enrolled 0, counted 0, refused 2"'),
+                !!enrolLine && enrolLine.includes('enrolled 0, counted 0, refused 2'), String(enrolLine));
+            const scores = readScores();
             const decisions = scores.filter((l) => l.kind === 'decision' && l.stem === STEM);
             check(t('the score log has one decision line per voice: named, why calendar'),
                 decisions.length === 2 && decisions.every((d) => d.outcome === 'named' && d.why === 'calendar'), JSON.stringify(decisions));
+            const confirmed = scores.filter((l) => l.kind === 'confirmed' && l.stem === STEM);
+            check(t('and a confirmed line per voice refusing it: named_automatically, no person'),
+                confirmed.length === 2 && confirmed.every((l) => l.personId === null && l.reason === 'named_automatically'), JSON.stringify(confirmed));
+            return;
+        }
+        if (fx.expectConfirmedSave) {
+            const page = await connectPage(port, 20000);
+            check(t('the correction window opens'), !!page, flowLines());
+            if (!page) return;
+            await waitFor(() => page.evaluate(`document.querySelectorAll('#chips .chip').length > 0`), 8000);
+            await page.evaluate(`document.querySelector('#save').click()`);
+            const enrolLine = await waitFor(() => log.split('\n').find((l) => l.includes(`voice prints ${STEM}: enrolled`)) || false, 15000);
+            check(t('the member\'s Save removes the voice-decision file, and says so'),
+                !fs.existsSync(voiceDecisionFile) && log.includes(`voice prints ${STEM}: automatic names confirmed by the member's save`),
+                log.split('\n').filter((l) => /voice prints/.test(l)).join(' | '));
+            check(t('the next enrolment for the call enrols both voices: "enrolled 2, counted 0, refused 0"'),
+                !!enrolLine && enrolLine.includes('enrolled 2, counted 0, refused 0'), String(enrolLine));
+            const confirmed = readScores().filter((l) => l.kind === 'confirmed' && l.stem === STEM);
+            check(t('its confirmed lines name Ann and Bob, and none refuses named_automatically'),
+                confirmed.length === 2 && confirmed.some((l) => l.voice === 1 && l.personId === P.ann) && confirmed.some((l) => l.voice === 2 && l.personId === P.bob)
+                    && !confirmed.some((l) => l.reason === 'named_automatically'), JSON.stringify(confirmed));
+            page.close();
             return;
         }
         if (fx.quitDuringWait) {
