@@ -145,6 +145,34 @@ const OFFLINE = { searched: false, results: [] };
         return [path.basename(written) === `voice-decision-${stem}.json` && JSON.stringify(none) === '[]' && JSON.stringify(back) === '[1,2]' && bad === null,
             JSON.stringify({ none, back, bad })];
     });
+    // SAA-260 step 5, commit 7: the stop window's suggestions and pre-fill.
+    checkFn('s: suggestions kept for the page: an integer voice, a UUID person, a name with no @ (normalised), one per voice', () => {
+        const got = ia.suggestionsForPage([
+            { voiceIndex: 1, personId: PA, name: '  Ann   Example ' },
+            { voiceIndex: 1, personId: PB, name: 'Second For Voice 1' },
+            { voiceIndex: 2, personId: 'not-a-uuid', name: 'Zed' },
+            { voiceIndex: 3, personId: PB, name: 'b@example.test' },
+            { voiceIndex: 'x', personId: PB, name: 'Bob' },
+            { voiceIndex: 4, personId: PB, name: 'Bob Sample' },
+        ]);
+        return [JSON.stringify(got) === JSON.stringify([{ voiceIndex: 1, personId: PA, name: 'Ann Example' }, { voiceIndex: 4, personId: PB, name: 'Bob Sample' }]), JSON.stringify(got)];
+    });
+    checkFn('s: applying one puts the person on the field with their person id and chooses them for the voice; without the voices part, the chip only', () => {
+        const f1 = field();
+        const c1 = new Map([[2, null]]);
+        const r1 = ia.applySuggestion(f1, c1, { voiceIndex: 2, personId: PA, name: 'Ann Example' }, { voicesShown: true });
+        const f2 = field();
+        const c2 = new Map([[2, null]]);
+        ia.applySuggestion(f2, c2, { voiceIndex: 2, personId: PA, name: 'Ann Example' });
+        return [!!r1.chip && r1.chip.personId === PA && f1.chips.length === 1 && c1.get(2) === 'Ann Example'
+            && c2.get(2) === null && f2.chips.length === 1 && f2.chips[0].personId === PA, JSON.stringify({ f1: chipsOf(f1), c1: [...c1], c2: [...c2] })];
+    });
+    checkFn('s: a suggestion carrying the host\'s own name is refused and nothing is chosen', () => {
+        const f = field();
+        const c = new Map([[1, null]]);
+        const r = ia.applySuggestion(f, c, { voiceIndex: 1, personId: PA, name: HOST }, { voicesShown: true });
+        return [r.refused === 'host' && f.chips.length === 0 && c.get(1) === null, JSON.stringify({ r, chips: f.chips.length })];
+    });
     // main.js as text: the request is calendarPreviewBody's body, and a 200 reply
     // is kept before the late and window checks can return.
     const mainText = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');

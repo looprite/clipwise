@@ -511,7 +511,7 @@ const FIXTURES = [
     // nothing left half-written.
     {
         name: 'autoWriteFails', blockAnswerWrite: true,
-        expectAsked: { line: `naming-decision ${STEM}: answer not written (EISDIR), asking`, noFiles: true },
+        expectAsked: { line: `naming-decision ${STEM}: answer not written (EISDIR), asking`, noFiles: true, prefilled: { 1: 'Ann Example', 2: 'Bob Sample' } },
         ...namingFixture(),
     },
     // The same call, whose earlier upload failed for good (a 422, not retried):
@@ -526,20 +526,40 @@ const FIXTURES = [
     // suggestion, so the window opens.
     {
         name: 'uninvitedHigher',
-        expectAsked: { line: `naming-decision ${STEM}: prompt (voices_left) named=0 suggested=1 unnamed=0` },
+        expectAsked: { line: `naming-decision ${STEM}: prompt (voices_left) named=0 suggested=1 unnamed=0`, suggestedPerson: 'Gus Hollis' },
         ...namingFixture({
             talk: [600], voiceVecs: [[1, 0, 0]],
             plantPeople: [{ id: P.ann, name: 'Ann Example', vec: [0.72, 0, 0.693974] }, { id: P.gus, name: 'Gus Hollis', vec: [0.8, 0.6, 0] }],
             invitees: [P.ann],
         }),
     },
+    // Commit 7 (Jon, 12-01): on a prompt, a voice the decision named is chosen
+    // on its row as if the member had chosen it, and Save sends it with no tap;
+    // a voice it suggested has a dashed chip and is sent only if tapped. Ann is
+    // invited and named on voice 1; Gus, not invited, is suggested on voice 2.
+    {
+        name: 'prefillUntapped',
+        expectStart: { prefilled: { 1: 'Ann Example' }, suggested: { 2: 'Gus Hollis' }, tap: null,
+            voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: null }],
+            guests: [{ name: 'Ann Example', personId: P.ann }] },
+        ...namingFixture({ plantPeople: [{ id: P.ann, name: 'Ann Example', vec: [1, 0, 0] }, { id: P.gus, name: 'Gus Hollis', vec: [0, 1, 0] }], invitees: [P.ann] }),
+    },
+    {
+        name: 'suggestionTapped',
+        expectStart: { prefilled: { 1: 'Ann Example' }, suggested: { 2: 'Gus Hollis' }, tap: 2,
+            voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Gus Hollis' }],
+            guests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Gus Hollis', personId: P.gus }] },
+        ...namingFixture({ plantPeople: [{ id: P.ann, name: 'Ann Example', vec: [1, 0, 0] }, { id: P.gus, name: 'Gus Hollis', vec: [0, 1, 0] }], invitees: [P.ann] }),
+    },
+    // An auto-stop's window floats on top too, and opens without focus.
+    { name: 'autoStopOnTop', switchValue: `${STEM}:auto`, voices: 'none', preview: null, expectAutoStopWindow: true },
     // The app quits during the wait (voices still being found, the real 300 s
     // cap): no window, nothing answered, and the call is left for the tray.
     { name: 'quitDuringWait', voices: 'none', printsOn: true, waitCapMs: null, quitDuringWait: true, preview: null },
 
     { name: 'switchUnset', switchValue: null, expectNoWindow: true, expectSwitchLines: [] },
     { name: 'switchBadSuffix', switchValue: `${STEM}:bogus`, expectNoWindow: true,
-        expectSwitchLines: ['[clipwise-recorder] check switch: nothing opened — not "<stem>", "<stem>:correct" or "<stem>:voices"'] },
+        expectSwitchLines: ['[clipwise-recorder] check switch: nothing opened — not "<stem>", "<stem>:auto", "<stem>:correct" or "<stem>:voices"'] },
     { name: 'switchNoCapture', switchValue: '2026-01-01T00-00-00Z', expectNoWindow: true,
         expectSwitchLines: ['[clipwise-recorder] check switch: nothing opened — no capture 2026-01-01T00-00-00Z in this support folder'] },
     { name: 'switchCorrectNoAnswer', switchValue: `${STEM}:correct`, expectNoWindow: true,
@@ -1185,8 +1205,67 @@ async function runFixture(fx, n, ctx) {
         const page = await connectPage(port, 20000);
         check(t('the switch opens the identity window'), !!page, `exited=${exited}; log tail: ${log.split('\n').slice(-5).join(' | ')}`);
         if (!page) return;
+        // Commit 7: what a voice row holds, read from the page's DOM.
+        const rowState = (idx) => page.evaluate(`(() => {
+            const row = document.querySelector('.voice-row[data-voice="${idx}"]');
+            if (!row) return null;
+            const chip = row.querySelector('button.suggestion');
+            return { chosen: row.querySelector('select').value, suggestion: chip ? chip.textContent : null };
+        })()`);
+        const fieldChips = () => page.evaluate(`[...document.querySelectorAll('#chips .chip')].map((c) => ({ name: c.querySelector('.name') ? c.querySelector('.name').textContent : null, personId: c.dataset.personId || null }))`);
+        if (fx.expectAutoStopWindow) {
+            check(t('the window is a floating panel even after an auto-stop: "panel, on top yes, focusable yes"'),
+                log.includes('[clipwise-recorder] identity window: panel, on top yes, focusable yes'), flowLines());
+            check(t('and it was shown without taking focus'),
+                !!(await waitFor(() => log.includes(`[clipwise-recorder] identity ${STEM}: stop window shown without focus`), 8000)),
+                log.split('\n').filter((l) => /stop window shown|identity window:/.test(l)).join(' | '));
+            page.close();
+            return;
+        }
+        if (fx.expectStart) {
+            const want = fx.expectStart;
+            const rows = await waitFor(async () => { const a = await rowState(1); const b = await rowState(2); return a && b ? [a, b] : false; }, 10000);
+            const pre = Object.keys(want.prefilled).length;
+            const sug = Object.keys(want.suggested).length;
+            check(t(`main.js logs "voices pre-filled ${pre}, suggested ${sug}", and the manual stop's window was shown with focus`),
+                log.includes(`identity ${STEM}: voices pre-filled ${pre}, suggested ${sug}`) && log.includes(`identity ${STEM}: stop window shown with focus`), flowLines());
+            check(t(`the named voice arrives chosen on its row (${JSON.stringify(want.prefilled)}), with no chip; its person is on the field with their person id`),
+                !!rows && rows[0].chosen === want.prefilled[1] && rows[0].suggestion === null
+                    && (await fieldChips()).some((c) => c.name === want.prefilled[1] && c.personId === P.ann),
+                JSON.stringify({ rows, chips: await fieldChips() }));
+            check(t(`the suggested voice has the dashed chip "Suggested: ${want.suggested[2]}", nothing chosen, and its person is not on the field`),
+                !!rows && rows[1].chosen === '' && rows[1].suggestion === `Suggested: ${want.suggested[2]}`
+                    && !(await fieldChips()).some((c) => c.name === want.suggested[2]),
+                JSON.stringify({ rows, chips: await fieldChips() }));
+            if (want.tap) {
+                await page.evaluate(`document.querySelector('.voice-row[data-voice="${want.tap}"] button.suggestion').click()`);
+                const after = await waitFor(async () => { const r = await rowState(want.tap); return r && r.chosen ? r : false; }, 5000);
+                check(t('one tap chooses the suggested person for that voice, and the chip goes'), !!after && after.chosen === want.suggested[want.tap] && after.suggestion === null, JSON.stringify(after));
+            }
+            await page.evaluate(`document.querySelector('#save').click()`);
+            const names = await waitFor(() => readJson(voiceNamesFile) || false, 8000);
+            const saved = readJson(identityFile);
+            check(t(`Save sends ${want.tap ? 'the tapped suggestion and the named voice' : 'the named voice with no tap, and the untapped suggestion as unnamed'}`),
+                !!names && JSON.stringify(names.voices) === JSON.stringify(want.voiceNames), JSON.stringify(names && names.voices));
+            check(t(`the answer's guests are ${want.tap ? 'both people' : 'the named person only'}, with person ids`),
+                !!saved && JSON.stringify(saved.guests) === JSON.stringify(want.guests), JSON.stringify(saved && saved.guests));
+            page.close();
+            return;
+        }
         if (fx.expectAsked) {
             check(t(`main.js logs "${fx.expectAsked.line}", and the window opens`), log.includes(fx.expectAsked.line), flowLines());
+            if (fx.expectAsked.prefilled) {
+                const rows = await waitFor(async () => { const a = await rowState(1); const b = await rowState(2); return a && b && a.chosen && b.chosen ? [a, b] : false; }, 10000);
+                check(t('after the automatic answer failed, the named voices arrive chosen on their rows, not as chips'),
+                    !!rows && rows[0].chosen === fx.expectAsked.prefilled[1] && rows[1].chosen === fx.expectAsked.prefilled[2] && rows.every((r) => r.suggestion === null),
+                    JSON.stringify(rows));
+            }
+            if (fx.expectAsked.suggestedPerson) {
+                const chip = await waitFor(() => page.evaluate(`(() => { const b = document.querySelector('#suggested button.suggestion'); return b ? b.textContent : false; })()`), 10000);
+                check(t(`one voice, suggested: a dashed chip under the field ("Suggested: ${fx.expectAsked.suggestedPerson}"), and the person is not on the field`),
+                    chip === `Suggested: ${fx.expectAsked.suggestedPerson}` && !(await fieldChips()).some((c) => c.name === fx.expectAsked.suggestedPerson),
+                    JSON.stringify({ chip, chips: await fieldChips() }));
+            }
             if (fx.expectAsked.noFiles) {
                 check(t('nothing is left half-written: no answer, no voice-names, no voice-decision; the later-marker stays'),
                     !fs.existsSync(identityFile) && !fs.existsSync(voiceNamesFile) && !fs.existsSync(voiceDecisionFile) && fs.existsSync(markerFile),
@@ -1723,6 +1802,22 @@ async function runFixture(fx, n, ctx) {
     });
     const h = hooks(setStateText(mainText));
     check('main.js setState tells the prompt flow a recording started (entering recording, not from a stall) and stopped', h.started && h.stopped, JSON.stringify(h));
+    // SAA-260 step 5, commit 7: the identity window is a floating panel that
+    // takes keys, in every case (Electron has no getter for the type; the
+    // autoStopOnTop fixture reads isAlwaysOnTop and isFocusable from the log).
+    const panelText = (src) => {
+        const i = src.indexOf('\nfunction newIdentityWindow(');
+        const j = src.indexOf('\n}\n', i);
+        return i < 0 ? '' : src.slice(i, j);
+    };
+    const panel = (fn) => ({
+        type: /type: 'panel',/.test(fn), focusable: /focusable: true,/.test(fn),
+        onTop: /alwaysOnTop: true,/.test(fn) && /win\.setAlwaysOnTop\(true, 'floating'\);/.test(fn),
+    });
+    const pn = panel(panelText(mainText));
+    check('main.js newIdentityWindow makes a panel, focusable, always on top at the floating level', pn.type && pn.focusable && pn.onTop, JSON.stringify(pn));
+    const pc = panel(panelText(mainText.replace("        type: 'panel',\n", '')));
+    check('control: the same reading misses the panel type removed in a copy', !pc.type && pc.focusable && pc.onTop, JSON.stringify(pc));
     const hp = hooks(setStateText(mainText.replace("flowStep({ type: 'recording_started' });", '')));
     check('control: the same reading misses the start event removed in a copy', !hp.started && hp.stopped, JSON.stringify(hp));
 

@@ -16,7 +16,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const SEND = ['identity:resize', 'identity:submit', 'identity:skip', 'identity:open-voice-prints', 'identity:touched'];
 const INVOKE = ['identity:init', 'identity:me', 'identity:search'];
-const ON = ['identity:calendar', 'identity:voices', 'identity:voices-stopped'];
+const ON = ['identity:calendar', 'identity:voices', 'identity:voices-stopped', 'identity:suggestions'];
 
 function allowed(list, how, channel) {
     if (!list.includes(channel)) throw new Error(`${how} ${channel}: not a channel of this window`);

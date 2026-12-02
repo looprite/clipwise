@@ -570,6 +570,35 @@ function chooseVoice(choices, voiceIndex, name) {
     return choices;
 }
 
+// --- suggestions (SAA-260 step 5) ----------------------------------------------
+//
+// Who the naming decision thinks a voice is, offered on the stop window as a
+// chip, confirmed with one tap and never applied without one. A voice with no
+// tap is saved as it was left: unnamed. main.js sends [{ voiceIndex, personId,
+// name }]; the page keeps what passes here: an integer voice, a UUID person, a
+// name with no @, one per voice, at most 64.
+function suggestionsForPage(list) {
+    const out = [];
+    const seen = new Set();
+    for (const s of Array.isArray(list) ? list : []) {
+        const name = s && typeof s.name === 'string' ? peopleName.normalizeName(s.name) : '';
+        if (!s || !Number.isInteger(s.voiceIndex) || seen.has(s.voiceIndex) || !isUuid(s.personId) || !name || hasAt(name)) continue;
+        seen.add(s.voiceIndex);
+        out.push({ voiceIndex: s.voiceIndex, personId: s.personId, name });
+        if (out.length === 64) break;
+    }
+    return out;
+}
+// The tap: the person goes on the field as a chip with their person id and,
+// when the voices part is on screen, is chosen for that voice. -> { chip } or
+// { refused } (addPerson's: the host's own name, or no name).
+function applySuggestion(field, choices, s, { voicesShown = false } = {}) {
+    const r = addPerson(field, { id: s.personId, name: s.name });
+    if (!r.chip) return r;
+    if (voicesShown) chooseVoice(choices, s.voiceIndex, r.chip.name);
+    return r;
+}
+
 // --- step 2: naming the voices (SAA-195) -----------------------------------
 
 const VOICE_NAMES_VERSION = 1;
@@ -663,6 +692,8 @@ return {
     voiceRows,
     voiceOptions,
     chooseVoice,
+    suggestionsForPage,
+    applySuggestion,
     INVITEE_NAMES_VERSION,
     buildInviteeNamesDoc,
     VOICE_NAMES_VERSION,

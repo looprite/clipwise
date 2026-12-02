@@ -109,6 +109,11 @@
   #large { display: flex; align-items: center; gap: 6px; margin: 2px 0; font-size: 12px; }
   #large:empty { display: none; }
   .large-chip { padding: 2px 8px; border-radius: 11px; background: var(--chip-bg); }
+  /* Suggestions (SAA-260 step 5): dashed, so they don't read as names given. */
+  button.suggestion { padding: 1px 8px; font-size: 12px; border-radius: 11px; border-style: dashed; color: var(--accent); }
+  #suggested { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 0; }
+  #suggested:empty { display: none; }
+  .voice-row button.suggestion { margin-top: 4px; }
   #large-suggestions { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 4px; }
   #large-suggestions:empty { display: none; }
   #large-suggestions button, #recent button, #results button { padding: 1px 8px; font-size: 12px; border-radius: 11px; }
@@ -168,6 +173,7 @@
     <div id="large"></div>
     <div id="large-suggestions"></div>
     <input id="people-input" type="text" spellcheck="false" autocomplete="off" placeholder="Add people — type a name">
+    <div id="suggested"></div>
   </div>
   <div id="results"></div>
   <div id="recent"></div>

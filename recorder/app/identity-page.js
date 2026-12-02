@@ -345,6 +345,29 @@ function playClip(voiceIndex, clipPaths) {
   clipIndexByVoice.set(voiceIndex, i + 1);
 }
 
+// --- suggestions (SAA-260 step 5) ----------------------------------------
+// voiceIndex -> { personId, name }, from identity:suggestions. On the voice's
+// row when the voices part shows; otherwise (one voice, or voices not ready)
+// under the field, for a person not already on a chip.
+const suggestions = new Map();
+function suggestionChip(s, voicesShown) {
+  const b = el('button', { type: 'button', className: 'suggestion', dataset: { voice: String(s.voiceIndex), personId: s.personId }, text: `Suggested: ${s.name}` });
+  b.addEventListener('click', () => {
+    const r = ia.applySuggestion(field, choices, s, { voicesShown });
+    if (!r.chip) hint(r.refused === 'host' ? "That's you — you're added automatically." : '');
+    render();
+  });
+  return b;
+}
+function renderSuggestedPeople() {
+  const box = $('suggested');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!field || voicesReady()) return;
+  const onChips = new Set(field.chips.map((c) => c.personId).filter(Boolean));
+  for (const s of suggestions.values()) if (!onChips.has(s.personId)) box.appendChild(suggestionChip(s, false));
+}
+
 const ADD_VALUE = '__add__';
 function voiceRow(row) {
   const idx = row.voiceIndex;
@@ -379,6 +402,10 @@ function voiceRow(row) {
   });
   top.appendChild(select);
   node.appendChild(top);
+  // Who the voice may be (SAA-260 step 5), while nothing is chosen for it: one
+  // tap chooses them. Never chosen without the tap.
+  const s = suggestions.get(idx);
+  if (s && !current && !(addingFor && addingFor.voiceIndex === idx)) node.appendChild(suggestionChip(s, true));
   if (row.clipPaths.length === 0) node.appendChild(el('div', { className: 'no-clip', text: 'No clear clip for this voice' }));
 
   const line = (row.lines || [])[0];
@@ -432,6 +459,7 @@ function render() {
   renderRecent();
   $('new-line').textContent = ia.newNameLine(field) || '';
   renderVoices();
+  renderSuggestedPeople();
   $('recorded-by').textContent = ia.recordedByLine(hostName);
   updateAtBlock();
   resizeSoon();
@@ -522,6 +550,23 @@ ipcRenderer.on('identity:voices', (_event, payload) => {
     if (!choices.has(v.voiceIndex)) choices.set(v.voiceIndex, null);
   }
   applySavedVoiceNames();
+  render();
+});
+// What the naming decision found (SAA-260 step 5; Jon, 12-01), sent once the
+// page loads: the voices it named are chosen as if the member had chosen them
+// (their person on a chip, removable), once the field exists; the ones it
+// suggested wait for a tap.
+let pendingVoicePrefill = [];
+function applyPrefill() {
+  if (!field || pendingVoicePrefill.length === 0) return;
+  for (const s of pendingVoicePrefill) ia.applySuggestion(field, choices, s, { voicesShown: true });
+  pendingVoicePrefill = [];
+  render();
+}
+ipcRenderer.on('identity:suggestions', (_event, payload) => {
+  for (const s of ia.suggestionsForPage(payload && payload.suggestions)) suggestions.set(s.voiceIndex, s);
+  pendingVoicePrefill = pendingVoicePrefill.concat(ia.suggestionsForPage(payload && payload.prefilled));
+  applyPrefill();
   render();
 });
 ipcRenderer.on('identity:voices-stopped', (_event, payload) => {
@@ -620,6 +665,7 @@ updateAtBlock();
     : ia.peopleField({ hostNames });
   voiceNamesDoc = init && init.voiceNames;
   applySavedVoiceNames();
+  applyPrefill();
   const savedScope = saved && (saved.scope === 'work' || saved.scope === 'personal') ? saved.scope : null;
   const inferred = params.get('inferredScope');
   if ((mode === 'correct' || mode === 'voices') && savedScope) {

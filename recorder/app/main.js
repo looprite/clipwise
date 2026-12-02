@@ -1611,7 +1611,7 @@ function registerVoicePrintsIpc() {
 // the calendar preview (stop only) and the voices, once ready, are pushed to it.
 // Only one identity window is shown at a time: a second request brings the open
 // one forward.
-function newIdentityWindow({ onTop = true } = {}) {
+function newIdentityWindow() {
     const win = new BrowserWindow({
         // Content box, not frame, created at the full height and only ever
         // shrunk (SAA-186): see showStopWindow.
@@ -1623,10 +1623,18 @@ function newIdentityWindow({ onTop = true } = {}) {
         minimizable: false,
         maximizable: false,
         fullscreenable: false,
-        alwaysOnTop: onTop,
+        // A panel that floats over other apps' windows in every case, an
+        // auto-stop's included (SAA-260 step 5, the 11-30 design; Jon, 12-01),
+        // and takes keys, since the member types into it. After an auto-stop it
+        // still opens without taking focus (showStopWindow's reveal).
+        type: 'panel',
+        focusable: true,
+        alwaysOnTop: true,
         title: 'Who was on this call?',
         webPreferences: windowPreferences('identity-preload.js'),
     });
+    win.setAlwaysOnTop(true, 'floating');
+    console.error(`[clipwise-recorder] identity window: panel, on top ${win.isAlwaysOnTop() ? 'yes' : 'no'}, focusable ${win.isFocusable() ? 'yes' : 'no'}`);
     // Never taller than the screen it opens on (SAA-283). Still only a shrink.
     const cap = identityContentCap(win);
     if (cap < IDENTITY_WINDOW.maxHeight) win.setContentSize(IDENTITY_WINDOW.width, cap);
@@ -1829,9 +1837,10 @@ function reopenVoiceNaming(stem, opts = {}) {
 }
 
 // The window check's switch (check-identity-window.js), read here and nowhere
-// else. Unset in normal use. Set to "<stem>", "<stem>:correct" or
-// "<stem>:voices", it opens, for that capture in this support folder, the stop
-// window, Change attendees… or Name voices / Fix names: the same window each
+// else. Unset in normal use. Set to "<stem>", "<stem>:auto", "<stem>:correct"
+// or "<stem>:voices", it opens, for that capture in this support folder, the
+// stop window (":auto" as after an auto-stop, SAA-260 step 5), Change
+// attendees… or Name voices / Fix names: the same window each
 // time, through the same function a real stop, menu item or button calls. It
 // opens only. Unset, it returns at once. Set, it logs exactly one line: what it
 // opened, or why it opened nothing (a malformed value, no capture with that
@@ -1840,14 +1849,14 @@ function reopenVoiceNaming(stem, opts = {}) {
 function openIdentityWindowForCheck() {
     const raw = CHECK_PROMPT_STEM;
     if (!raw) return;
-    const m = /^(.+?)(?::(correct|voices))?$/.exec(raw);
+    const m = /^(.+?)(?::(auto|correct|voices))?$/.exec(raw);
     const stem = m && STEM_PATTERN.test(m[1]) ? m[1] : null;
     const how = stem ? m[2] || 'stop' : null;
     let manifest = null;
     if (stem) {
         try { manifest = JSON.parse(fs.readFileSync(path.join(OUTDIR, `manifest-${stem}.json`), 'utf8')); } catch {}
     }
-    const why = !stem ? 'not "<stem>", "<stem>:correct" or "<stem>:voices"'
+    const why = !stem ? 'not "<stem>", "<stem>:auto", "<stem>:correct" or "<stem>:voices"'
         : !manifest ? `no capture ${stem} in this support folder`
             : how === 'correct' && !readAnswer(OUTDIR, stem) ? `no saved answer for ${stem} to correct`
                 : how === 'voices' && !readNamingData(OUTDIR, stem) ? `no voices for ${stem} to name`
@@ -1865,6 +1874,7 @@ function openIdentityWindowForCheck() {
         recordingId: manifest.recording_id || null,
         inferredScope: key ? scopeForDetectedKey(key) : null,
         durationMs: durationMsFor(stem),
+        ...(how === 'auto' ? { auto: true } : {}),
     });
 }
 
@@ -4730,6 +4740,38 @@ function namingInputs(capture) {
     };
 }
 
+// A person's name for this capture's answer or suggestions: the preview's
+// invitee name first, then the name the voice prints keep for them; none with
+// an @. -> (personId) -> name | null.
+function personNamesFor(capture) {
+    const invitees = calendarInvitees.get(capture.token) || null;
+    const profileNames = new Map();
+    try {
+        for (const p of voicePrints().listProfiles().people) if (p.name) profileNames.set(p.personId, p.name);
+    } catch {}
+    return (personId) => {
+        const inv = invitees && invitees.inviteePeople.find((p) => p.personId === personId);
+        const name = (inv && inv.name) || profileNames.get(personId) || null;
+        return name && !name.includes('@') ? name : null;
+    };
+}
+
+// What the stop window starts from (SAA-260 step 5; Jon, 12-01), each with its
+// person's name:
+//   prefilled    voices the decision named: chosen on their rows as if the
+//                member had chosen them, removable as any choice. So too when
+//                the window opens because the automatic answer failed
+//   suggestions  voices it suggested: a dashed chip, chosen only by a tap
+// -> { prefilled: [{ voiceIndex, personId, name }], suggestions: [...] }
+function suggestionsFor(capture, decision) {
+    const nameOf = personNamesFor(capture);
+    const of = (outcome) => (decision && Array.isArray(decision.voices) ? decision.voices : [])
+        .filter((v) => v.personId && v.outcome === outcome)
+        .map((v) => ({ voiceIndex: v.voiceIndex, personId: v.personId, name: nameOf(v.personId) }))
+        .filter((s) => s.name);
+    return { prefilled: of('named'), suggestions: of('suggested') };
+}
+
 // The flow asked for a decision: made, logged (the day log's counts; the score
 // log's decision lines while prints are on), and handed back. An automatic
 // answer needs the host's name: without one cached, the member is asked.
@@ -4774,19 +4816,9 @@ function answerAutomatically(entry) {
         if (readAnswer(OUTDIR, stem) || readVoiceNamesAnswer(OUTDIR, stem)) {
             throw Object.assign(new Error('already answered'), { code: 'ALREADY_ANSWERED' });
         }
-        const invitees = calendarInvitees.get(capture.token) || null;
-        const profileNames = new Map();
-        try {
-            for (const p of voicePrints().listProfiles().people) if (p.name) profileNames.set(p.personId, p.name);
-        } catch {}
-        const nameOf = (personId) => {
-            const inv = invitees && invitees.inviteePeople.find((p) => p.personId === personId);
-            const name = (inv && inv.name) || profileNames.get(personId) || null;
-            return name && !name.includes('@') ? name : null;
-        };
         // Every voice named with a person id, each person with a name; refused
         // otherwise, and the member is asked (naming-decision.js).
-        const plan = namingDecision.planAutoAnswer(decision, nameOf);
+        const plan = namingDecision.planAutoAnswer(decision, personNamesFor(capture));
         if (plan.refused) throw Object.assign(new Error(plan.refused), { code: plan.refused.toUpperCase() });
         const named = plan.named;
         const selfName = readSelfName();
@@ -4997,10 +5029,9 @@ function showStopWindow(capture) {
         // show(), on both the dev Electron binary and the signed packaged app.
         // Creating at maxHeight and only ever shrinking never exposes unpainted
         // territory. The window is hidden until reveal(), so a short window
-        // never visibly flashes the taller size. Not on top after an auto-stop:
-        // nobody asked for this window, and the person may be in the middle of
-        // something else.
-        win = newIdentityWindow({ onTop: !capture.auto });
+        // never visibly flashes the taller size. On top in every case (SAA-260
+        // step 5); after an auto-stop it is shown without taking focus.
+        win = newIdentityWindow();
     } catch (err) {
         // A prompt that cannot be drawn leaves the recording unidentified. The
         // capture is already on disk and already in the pipeline.
@@ -5023,6 +5054,7 @@ function showStopWindow(capture) {
         identityWindow.shown = true;
         // After an auto-stop the window appears without taking focus.
         if (capture.auto) win.showInactive(); else win.show();
+        console.error(`[clipwise-recorder] identity ${capture.stem}: stop window shown ${capture.auto ? 'without focus' : 'with focus'}`);
         // An accessory app's window opens behind whatever is in front. The
         // question is about the call that just ended, so it is asked now or
         // not at all.
@@ -5037,6 +5069,16 @@ function showStopWindow(capture) {
         identityWindow.loaded = true;
         sendCalendarPreview(capture.token);
         beginNamingDataWait(capture);
+        // What the naming decision found (SAA-260 step 5): named voices
+        // pre-filled, suggested ones as chips. Counts only in the log.
+        const entry = flowCaptures.get(capture.token);
+        if (entry && entry.decision) {
+            const start = suggestionsFor(capture, entry.decision);
+            if (start.prefilled.length || start.suggestions.length) {
+                win.webContents.send('identity:suggestions', start);
+                console.error(`[clipwise-recorder] identity ${capture.stem}: voices pre-filled ${start.prefilled.length}, suggested ${start.suggestions.length}`);
+            }
+        }
     });
     win.once('closed', () => {
         // SAA-197: a close by the window's own controls is Later, never a
