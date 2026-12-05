@@ -100,12 +100,9 @@ function keychainHas(item) {
 function keychainExit(item) {
     return spawnSync('security', ['find-generic-password', '-s', item], { stdio: 'ignore' }).status;
 }
-// The installed app's keychain items, read only, before and after the run: the
-// packaged app's package.json name is clipwise-recorder (build-app.sh), and
-// Electron names the item "<app name> Safe Storage"; its bundle name, Clipwise,
-// is read too in case that convention is wrong. Expected: clipwise-recorder's
-// exists, and both give the same exit status after the run as before.
-const INSTALLED_KEYCHAIN_ITEMS = ['clipwise-recorder Safe Storage', 'Clipwise Safe Storage'];
+// Only the wrapper's own item is ever looked up. The installed app's items are
+// never read, not even for an exit status: that is its identity (SAA-264 R1,
+// check-test-identity.sh).
 function freePort() {
     return new Promise((resolve) => {
         const s = net.createServer();
@@ -632,9 +629,6 @@ require(${JSON.stringify(MAIN_JS)});
     if (!fs.existsSync(ELECTRON)) { console.log(`check-prompt-panel: refusing: no Electron at ${ELECTRON}`); process.exit(2); }
 
     textChecks();
-    const installedBefore = INSTALLED_KEYCHAIN_ITEMS.map(keychainExit);
-    check(`installed app's keychain item "${INSTALLED_KEYCHAIN_ITEMS[0]}" exists before the run (read only; exits: ${INSTALLED_KEYCHAIN_ITEMS.map((n, i) => `"${n}"=${installedBefore[i]}`).join(', ')})`,
-        installedBefore[0] === 0);
     const keychainBefore = keychainHas(KEYCHAIN_ITEM);
     check(`the keychain item "${KEYCHAIN_ITEM}" does not exist before the run`, !keychainBefore);
     if (keychainBefore) { console.log(`\ncheck-prompt-panel: ${failures} FAILED`); process.exit(1); }
@@ -654,9 +648,6 @@ require(${JSON.stringify(MAIN_JS)});
         }
     } finally {
         check(`teardown: the keychain item "${KEYCHAIN_ITEM}" does not exist (none was made)`, !keychainHas(KEYCHAIN_ITEM));
-        const installedAfter = INSTALLED_KEYCHAIN_ITEMS.map(keychainExit);
-        check(`teardown: the installed app's keychain items are unchanged (read only; exits before ${JSON.stringify(installedBefore)}, after ${JSON.stringify(installedAfter)})`,
-            JSON.stringify(installedBefore) === JSON.stringify(installedAfter));
         fs.rmSync(root, { recursive: true, force: true });
         check('teardown: the temporary folder is gone', !fs.existsSync(root));
         console.log(failures === 0 ? '\ncheck-prompt-panel: all passed' : `\ncheck-prompt-panel: ${failures} FAILED`);

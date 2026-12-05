@@ -23,9 +23,11 @@
 //   section looks at the mic.
 //
 //   REPLAY. The real raw tap files, streamed in 250 ms pieces through the same
-//   peak/seconds/step main.js uses. They live in the recordings directory
-//   (CLIPWISE_REPLAY_DIR to point elsewhere) and are never copied into the repo;
-//   a case whose file is missing is SKIPPED and says so.
+//   peak/seconds/step main.js uses. They are read only from a folder named by
+//   CLIPWISE_REPLAY_DIR (copies, never the installed app's support folder,
+//   which is refused) and are never copied into the repo. Unset, every REPLAY
+//   case is SKIPPED ("REPLAY SKIPPED (no CLIPWISE_REPLAY_DIR)"); a case whose
+//   file is missing is SKIPPED and says so.
 //     722508a2 must fire about 60s after the call ended (the trigger's last
 //     release, 1583.9s into the capture; the tap then stayed digitally silent
 //     for 3 hours until it was stopped by hand).
@@ -39,8 +41,9 @@
 // and a later Stop click sends a stop. Each must FAIL cases. If it doesn't, those
 // cases can't tell a good rule from a bad one.
 //
-// Exit 0 when every case matches its expectation (SKIPs are reported, not
-// failed), 1 otherwise.
+// Exit 0 when every case matches its expectation (SKIPs are reported and
+// counted apart, never as passed), 1 otherwise, 2 when CLIPWISE_REPLAY_DIR is
+// inside the installed app's support folder.
 
 'use strict';
 
@@ -263,8 +266,27 @@ add('WIRING', 'a read or format problem turns the detector off for that capture 
 });
 
 // --- REPLAY -------------------------------------------------------------
+//
+// Only from CLIPWISE_REPLAY_DIR, never a default (SAA-264 R1): the installed
+// app's support folder is its identity, and a check never reads it. A folder
+// inside it is refused before any case runs, whatever its case or symlinks;
+// unset, every REPLAY case is skipped and counted as skipped, never as passed.
 
-const DIR = process.env.CLIPWISE_REPLAY_DIR || path.join(os.homedir(), 'Library', 'Application Support', 'Clipwise', 'recordings');
+const INSTALLED_SUPPORT = path.join(os.homedir(), 'Library', 'Application Support', 'clipwise').toLowerCase();
+const under = (p) => { const l = p.toLowerCase(); return l === INSTALLED_SUPPORT || l.startsWith(INSTALLED_SUPPORT + path.sep); };
+// The path as written first, so a folder named inside is refused without
+// touching the disk; only a path outside it is resolved, for a symlink in.
+function insideInstalledSupport(dir) {
+    const plain = path.resolve(dir);
+    if (under(plain)) return true;
+    try { return under(fs.realpathSync(plain)); } catch { return false; }
+}
+const DIR = process.env.CLIPWISE_REPLAY_DIR || null;
+if (DIR !== null && insideInstalledSupport(DIR)) {
+    console.log(`check-silence-reminder: refusing: CLIPWISE_REPLAY_DIR is inside the installed app's support folder (${DIR}); copy the recordings to a temporary folder and point it there`);
+    process.exit(2);
+}
+const NO_DIR = 'REPLAY SKIPPED (no CLIPWISE_REPLAY_DIR)';
 const BPS = 48000 * 4;
 const CHUNK = BPS / 4; // 250 ms, the poll interval
 
@@ -280,6 +302,7 @@ function callEndS(stem) {
 
 // Streams the file through the same feedBytes main.js uses; no answers are given.
 function replay(stem) {
+    if (DIR === null) return null;
     const file = path.join(DIR, `system-${stem}.f32le.pcm`);
     if (!fs.existsSync(file)) return null;
     const fd = fs.openSync(file, 'r');
@@ -332,7 +355,7 @@ for (const c of cases) {
     const tag = why === null ? 'PASS' : why === 'SKIP' ? 'SKIP' : 'FAIL';
     if (tag === 'FAIL') fails++;
     if (tag === 'SKIP') skips++;
-    console.log(`${tag}  [${c.group}] ${c.name}${tag === 'FAIL' ? ' — ' + why : tag === 'SKIP' ? ' — recordings not found in ' + DIR : ''}`);
+    console.log(`${tag}  [${c.group}] ${c.name}${tag === 'FAIL' ? ' — ' + why : tag === 'SKIP' ? ' — ' + (DIR === null ? NO_DIR : 'recordings not found in ' + DIR) : ''}`);
 }
 if (info.length) { console.log('\nreplay results:'); for (const l of info) console.log('  ' + l); }
 const ran = cases.length - skips;
