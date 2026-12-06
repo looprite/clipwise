@@ -31,8 +31,14 @@
 //                                            and someone else, so no line of it
 //                                            is the member's for certain
 //   - no speaker row at all               -> "Unattributed"
+//   - `mic:k`, another voice on the       -> its name, else "Unnamed voice k".
+//     member's mic (SAA-405 P4)              Never stored: lib/mic-naming.ts
+//                                            applyMicSplit gives a mic line this
+//                                            label only under the name switch
 // Never "me", "them" or "Voice N" as a speaker, even if a display name was
 // typed as one of those.
+
+import { MIC_LABEL_PATTERN } from "./mic-naming.js";
 
 export type FileSegment = {
   startSec: number;
@@ -85,7 +91,7 @@ export function resolveSpeakerNames(segments: FileSegment[], hostName?: string |
   const hasVoices = labels.some((l) => l !== null && VOICE_LABEL.test(l));
   const used = new Set<number>();
   for (const l of labels) {
-    const m = l === null ? null : VOICE_LABEL.exec(l);
+    const m = l === null ? null : VOICE_LABEL.exec(l) ?? MIC_LABEL_PATTERN.exec(l);
     if (m) used.add(Number(m[1]));
   }
   const nextFree = () => {
@@ -102,7 +108,7 @@ export function resolveSpeakerNames(segments: FileSegment[], hostName?: string |
     if (micShared && label === "me") { out.set(label, UNATTRIBUTED); continue; }
     const name = named.get(label) ?? null;
     if (name) { out.set(label, name); continue; }
-    const m = label === null ? null : VOICE_LABEL.exec(label);
+    const m = label === null ? null : VOICE_LABEL.exec(label) ?? MIC_LABEL_PATTERN.exec(label);
     if (m) out.set(label, `Unnamed voice ${m[1]}`);
     else if (label === "them") out.set(label, hasVoices ? UNATTRIBUTED : `Unnamed voice ${nextFree()}`);
     else if (label === "me") out.set(label, cleanName(hostName) ?? `Unnamed voice ${nextFree()}`);

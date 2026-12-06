@@ -43,6 +43,7 @@ import { db, schema } from "../db/index.js";
 import { micSharedIn } from "../ingest/identity.js";
 import { WINDOW_RULE } from "../jobs/embed-lines.js";
 import { HttpError } from "../lib/http.js";
+import { applyMicSplit } from "../lib/mic-naming.js";
 import { UNATTRIBUTED, displayTitle, formatTimestamp, type FileSegment } from "../lib/transcript-file.js";
 import { embed } from "../lib/voyage.js";
 import { pushDateRangeConditions } from "./search-moments.js";
@@ -149,22 +150,27 @@ async function linesOf(recordings: Array<{ id: string; metadata: unknown }>) {
       text: schema.segments.text,
       speakerLabel: schema.speakers.label,
       speakerDisplayName: schema.speakers.displayName,
+      orderIndex: schema.segments.orderIndex,
     })
     .from(schema.segments)
     .leftJoin(schema.speakers, eq(schema.segments.speakerId, schema.speakers.id))
     .where(inArray(schema.segments.transcriptId, [...firstTranscript.values()]))
     .orderBy(asc(schema.segments.transcriptId), asc(schema.segments.orderIndex));
-  const byTranscript = new Map<string, FileSegment[]>();
+  const byTranscript = new Map<string, Array<FileSegment & { orderIndex: number }>>();
   for (const s of segmentRows) {
     const list = byTranscript.get(s.transcriptId) ?? [];
-    list.push({ startSec: s.startSec, endSec: s.endSec, text: s.text, speakerLabel: s.speakerLabel ?? null, speakerDisplayName: s.speakerDisplayName ?? null });
+    list.push({ startSec: s.startSec, endSec: s.endSec, text: s.text, speakerLabel: s.speakerLabel ?? null, speakerDisplayName: s.speakerDisplayName ?? null, orderIndex: s.orderIndex });
     byTranscript.set(s.transcriptId, list);
   }
 
   for (const rec of recordings) {
-    const segs = byTranscript.get(firstTranscript.get(rec.id) ?? "") ?? [];
-    if (segs.length === 0) continue;
-    out.set(rec.id, { segs, ...transcriptLines(segs, hosts.get(rec.id) ?? null, micSharedIn(rec.metadata)) });
+    const stored = byTranscript.get(firstTranscript.get(rec.id) ?? "") ?? [];
+    if (stored.length === 0) continue;
+    const micShared = micSharedIn(rec.metadata);
+    // The member's mic split, applied only under the name switch (SAA-405 P4),
+    // as get_transcript applies it.
+    const segs: FileSegment[] = applyMicSplit(stored, rec.metadata, micShared);
+    out.set(rec.id, { segs, ...transcriptLines(segs, hosts.get(rec.id) ?? null, micShared) });
   }
   return out;
 }

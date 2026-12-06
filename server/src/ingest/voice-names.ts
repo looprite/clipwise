@@ -93,6 +93,22 @@ export async function storeVoiceNamesMetadata(
     .where(eq(schema.recordings.id, recordingId));
 }
 
+// The other mic voices' names (SAA-405 P4, lib/mic-naming.ts nextMicVoiceNames),
+// as recordings.metadata.mic_voice_names. Names only, no person (Jon, 12-06 B), and
+// plain like voice_names (names are not call text, SAA-277 11-08 item 1).
+export async function storeMicVoiceNames(
+  executor: typeof db | Tx,
+  recordingId: string,
+  names: Record<string, string>,
+): Promise<void> {
+  await executor
+    .update(schema.recordings)
+    .set({
+      metadata: sql`coalesce(${schema.recordings.metadata}, '{}'::jsonb) || jsonb_build_object('mic_voice_names', ${JSON.stringify(names)}::jsonb)`,
+    })
+    .where(eq(schema.recordings.id, recordingId));
+}
+
 // Writes displayName (and, where safe, personId) onto each named voice's
 // `speakers` row. "Not sure" and an absent entry both leave a voice
 // unnamed — no fallback name of any kind (SAA-165).

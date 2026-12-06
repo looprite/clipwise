@@ -8,6 +8,7 @@ import { recordingVisibleTo } from "../access/visibility.js";
 import { db, schema } from "../db/index.js";
 import { micSharedIn } from "../ingest/identity.js";
 import { HttpError } from "../lib/http.js";
+import { applyMicSplit } from "../lib/mic-naming.js";
 import { readTranscript } from "../lib/transcript-read.js";
 import { pageTranscript, type Page, type PageRequest } from "./transcript-page.js";
 
@@ -23,7 +24,10 @@ export async function getTranscriptFor(ctx: AccessContext, recordingId: string) 
       ),
     );
   if (!recording) throw new HttpError(404, "recording_not_found");
-  return readTranscript(recordingId);
+  // The stored rows as before: order_index, read for the mic split, is not part
+  // of this route's answer.
+  const read = await readTranscript(recordingId);
+  return { ...read, segments: read.segments.map(({ orderIndex: _orderIndex, ...s }) => s) };
 }
 
 // One page of a recording's transcript as text (SAA-226), with what a reader
@@ -58,12 +62,14 @@ export async function getTranscriptPage(
     .from(schema.attendees)
     .where(and(eq(schema.attendees.recordingId, recordingId), eq(schema.attendees.isHost, true)))
     .limit(1);
-  const { segments } = await readTranscript(recordingId);
+  const micShared = micSharedIn(recording.metadata);
+  // The member's mic split, applied only under the name switch (SAA-405 P4).
+  const segments = applyMicSplit((await readTranscript(recordingId)).segments, recording.metadata, micShared);
   return {
     title: recording.title,
     startedAt: recording.startedAt,
     durationSec: recording.durationSec,
     // A shared mic's `me` lines are unattributed (lib/transcript-file.ts).
-    page: pageTranscript(segments, host?.name ?? null, req, micSharedIn(recording.metadata)),
+    page: pageTranscript(segments, host?.name ?? null, req, micShared),
   };
 }

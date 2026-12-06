@@ -90,9 +90,10 @@ import {
   voicePeopleFor,
   type VoicePeople,
 } from "../ingest/attendee-people.js";
-import { applyVoiceNames, storeVoiceNamesMetadata, voiceNamesAlreadyApplied, type VoiceNamesAnswer } from "../ingest/voice-names.js";
+import { applyVoiceNames, storeMicVoiceNames, storeVoiceNamesMetadata, voiceNamesAlreadyApplied, type VoiceNamesAnswer } from "../ingest/voice-names.js";
 import { countObservedFidelity, sourceFidelitySchema } from "../lib/fidelity.js";
 import { asyncHandler, HttpError, parseBody } from "../lib/http.js";
+import { buildMicSplit, describeMicSplit, micNamingMode, micSplitIn, micVoiceNamesIn, nextMicVoiceNames, type StoredMicSplit } from "../lib/mic-naming.js";
 import { slugify } from "../lib/slug.js";
 import { BANDS, TRACK_LABELS, TRACK_NAMES, TRACK_VERDICTS } from "../pipeline/classify-capture.js";
 import { voiceLabel } from "../pipeline/diarize.js";
@@ -102,10 +103,11 @@ import { wakeWorker } from "../jobs/registry.js";
 const trackSchema = z.enum(["me", "them"]);
 
 // voiceIndex: the diarized voice the Mac assigned a `them` segment to (SAA-227
-// decision 1); absent when no voice covers most of it. Strict, like the voice
-// entries below: what diarize knows beyond the index and the totals (turn times,
-// clip ranges, embeddings) never comes in, and a body carrying it is refused
-// rather than quietly stripped.
+// decision 1); absent when no voice covers most of it. On a `me` segment, only
+// with micSplit below (SAA-405 P4): the mic voice the Mac assigned it to.
+// Strict, like the voice entries below: what diarize knows beyond the index and
+// the totals (turn times, clip ranges, embeddings) never comes in, and a body
+// carrying it is refused rather than quietly stripped.
 const segmentSchema = z
   .object({
     track: trackSchema,
@@ -117,6 +119,21 @@ const segmentSchema = z
   .strict();
 
 const voiceSchema = z.object({ voiceIndex: z.number().int().positive(), totalSeconds: z.number().nonnegative() }).strict();
+
+// The member's mic, split by voice on the Mac (SAA-405 P4): its presence is the
+// marker that the split ran. voices are the mic's voices, numbered apart from the
+// call's (a voice-names entry then names exactly one voice); memberVoiceIndex is
+// the one that matched the member's own print, null for none; solo is the Mac's
+// solo rule (decisions 1 and 8), never inferred here. Stored as
+// metadata.mic_split; whether it names anyone is the server's switch
+// (lib/mic-naming.ts), read when the call is read.
+const micSplitSchema = z
+  .object({
+    voices: z.array(voiceSchema).max(64),
+    memberVoiceIndex: z.number().int().positive().nullable(),
+    solo: z.boolean(),
+  })
+  .strict();
 
 // The recorder's identity answer (ingest/identity.ts IdentityAnswer), as the
 // prompt writes it.
@@ -251,15 +268,36 @@ const captureSchema = z.object({
   inviteeNames: inviteeNamesSchema.optional(),
   // The preview's answer at stop (SAA-260 step 5): its eventId, null for none.
   calendarPreview: z.object({ eventId: z.string().min(1).max(1024).nullable() }).strict().optional(),
+  micSplit: micSplitSchema.optional(),
 }).superRefine((body, ctx) => {
   const listed = new Set((body.voices ?? []).map((v) => v.voiceIndex));
   if (listed.size !== (body.voices ?? []).length) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["voices"], message: "a voiceIndex is listed twice" });
   }
+  const mic = body.micSplit;
+  const micListed = new Set((mic?.voices ?? []).map((v) => v.voiceIndex));
+  if (mic) {
+    if (micListed.size !== mic.voices.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["micSplit", "voices"], message: "a voiceIndex is listed twice" });
+    }
+    if ([...micListed].some((v) => listed.has(v))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["micSplit", "voices"], message: "a mic voice shares its index with a call voice" });
+    }
+    if (mic.memberVoiceIndex !== null && !micListed.has(mic.memberVoiceIndex)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["micSplit", "memberVoiceIndex"], message: "not one of the listed mic voices" });
+    }
+    if (mic.solo && (mic.memberVoiceIndex === null || mic.voices.length !== 1)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["micSplit", "solo"], message: "a solo split has exactly one mic voice, the member's" });
+    }
+  }
   body.segments.forEach((s, i) => {
     if (s.voiceIndex === undefined) return;
     if (s.track !== "them") {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["segments", i, "voiceIndex"], message: "only a them segment has a voice" });
+      if (!mic) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["segments", i, "voiceIndex"], message: "only a them segment has a voice" });
+      } else if (!micListed.has(s.voiceIndex)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["segments", i, "voiceIndex"], message: "not one of the listed mic voices" });
+      }
     } else if (!listed.has(s.voiceIndex)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["segments", i, "voiceIndex"], message: "not one of the listed voices" });
     }
@@ -394,6 +432,9 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
     turnCount: dropped.length,
     bodyChars: dropped.reduce((n, s) => n + s.text.length, 0),
   };
+  // The mic split as stored, from the same kept lines the insert below numbers:
+  // each marked mic line by its order_index, its place in `kept` (SAA-405 P4).
+  const micSplit: StoredMicSplit | null = body.micSplit ? buildMicSplit(body.micSplit, kept) : null;
 
   const sourceId = body.captureId;
   const contentHash = contentHashOf(body.segments);
@@ -472,6 +513,7 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
           // Stored as sent; a capture without one has none, never a guessed one.
           notice: notice ? { version: notice.version, acknowledged_at: notice.acknowledgedAt } : null,
           ...(body.calendarPreview ? { calendar_preview: { event_id: body.calendarPreview.eventId } } : {}),
+          ...(micSplit ? { mic_split: micSplit } : {}),
         },
       })
       .onConflictDoNothing({
@@ -548,6 +590,10 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
       if (voiceNames && !voiceNamesAlreadyApplied(existing.metadata, voiceNames)) {
         await applyVoiceNames(tx, existing.id, voiceNames);
         await storeVoiceNamesMetadata(tx, existing.id, voiceNames);
+        // The other mic voices' names, from the split the first request stored.
+        const storedSplit = micSplitIn(existing.metadata);
+        const micNames = storedSplit ? nextMicVoiceNames(micVoiceNamesIn(existing.metadata), voiceNames, storedSplit) : null;
+        if (micNames) await storeMicVoiceNames(tx, existing.id, micNames);
         voiceNamesApplied = true;
       }
       const dropped = await dropReleasedPeople(tx, ctx.accountId, [...released, ...named.createdIds]);
@@ -630,6 +676,9 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
     if (voiceNames) {
       await applyVoiceNames(tx, recording.id, voiceNames);
       await storeVoiceNamesMetadata(tx, recording.id, voiceNames);
+      // The other mic voices' names, kept whatever the switch says (SAA-405 P4).
+      const micNames = micSplit ? nextMicVoiceNames({}, voiceNames, micSplit) : null;
+      if (micNames) await storeMicVoiceNames(tx, recording.id, micNames);
     }
 
     // Read back from the database, not the ORM's report: what is stored is what
@@ -690,6 +739,12 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
   // After the commit, so a rolled-back request logs nothing. Counts only.
   if (outcome.inviteeNamesLog) console.log(`invitee-names: recording=${outcome.kind === "created" ? outcome.stored.recordingId : outcome.recordingId} ${outcome.inviteeNamesLog}`);
   if (outcome.peopleLog) console.log(`attendee-people: recording=${outcome.kind === "created" ? outcome.stored.recordingId : outcome.recordingId} ${outcome.peopleLog}`);
+  // One line per capture with a mic split, in both modes: counts only, never a
+  // line's text or a name. The box's answer is logged beside the split, so the
+  // two can be compared before the box is removed (SAA-405, decision 6).
+  if (outcome.kind === "created" && micSplit) {
+    console.log(`mic-split: recording=${outcome.stored.recordingId} ${describeMicSplit(micSplit, kept, identity?.mic_shared === true, micNamingMode())}`);
+  }
   if (outcome.kind === "created") {
     afterStore(res, outcome.stored, outcome.people, outcome.matchJobId, outcome.embedJobId);
     return;

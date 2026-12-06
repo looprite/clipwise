@@ -6,6 +6,7 @@
 import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import { micSharedIn } from "../ingest/identity.js";
+import { applyMicSplit } from "./mic-naming.js";
 import { buildTurns, formatTranscriptFile, suggestedFileName, UNATTRIBUTED } from "./transcript-file.js";
 
 export type TranscriptSegmentRow = {
@@ -15,6 +16,8 @@ export type TranscriptSegmentRow = {
   text: string;
   speakerLabel: string | null;
   speakerDisplayName: string | null;
+  // Its stored order_index, which a mic split names lines by (lib/mic-naming.ts).
+  orderIndex: number;
 };
 
 export type TranscriptRead = {
@@ -40,6 +43,7 @@ export async function readTranscript(recordingId: string): Promise<TranscriptRea
       text: schema.segments.text,
       speakerLabel: schema.speakers.label,
       speakerDisplayName: schema.speakers.displayName,
+      orderIndex: schema.segments.orderIndex,
     })
     .from(schema.segments)
     .leftJoin(schema.speakers, eq(schema.segments.speakerId, schema.speakers.id))
@@ -90,7 +94,8 @@ export async function buildTranscriptFile(recordingId: string, timeZone?: string
     )
     .limit(1);
 
-  const { segments } = await readTranscript(recordingId);
+  // The member's mic split, applied only under the name switch (SAA-405 P4).
+  const segments = applyMicSplit((await readTranscript(recordingId)).segments, recording.metadata, micShared);
   const input = {
     title: recording.title,
     hostName: host?.name ?? null,

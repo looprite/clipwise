@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { createGate } from "./boot.js";
 import { pool } from "./db/index.js";
 import { loadCallTextKey } from "./lib/call-text.js";
+import { describeMicNamingSetting } from "./lib/mic-naming.js";
 import { logError } from "./lib/safe-error.js";
 // A type only: erased at build, so the worker's modules are not loaded here.
 import type { JobWorker } from "./jobs/worker.js";
@@ -85,6 +86,9 @@ export async function startServer(): Promise<(signal: string) => void> {
       throw new Error("CALL_TEXT_KEY_ID must be set in production (fly.toml [env])");
     }
     console.log(`call text: key ${key.id}`);
+    // The mic-naming switch as this process starts (SAA-405 P4): the line that
+    // confirms a flip on Fly. Naming reads it again on every call read.
+    console.log(describeMicNamingSetting());
   } catch (err) {
     console.error(`startup: refused: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);

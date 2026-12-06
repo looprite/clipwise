@@ -47,6 +47,11 @@ kill_timeout = 15
   # or with a key whose id differs (src/server.ts), and scratch-db.sh refuses a
   # test key with this id.
   CALL_TEXT_KEY_ID = "a15bc5b5"
+  # The member's mic split names no one until this says "name" (SAA-405 P4,
+  # src/lib/mic-naming.ts). Flipped with a secret, which overrides this:
+  # `fly secrets set MIC_VOICE_NAMING=name`; `fly secrets unset MIC_VOICE_NAMING`
+  # comes back here. The startup log says which is in force ("mic naming: ...").
+  MIC_VOICE_NAMING = "log_only"
 
 [http_service]
   # The server listens on 3000 (Fly's default would be 8080).
