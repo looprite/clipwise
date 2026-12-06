@@ -57,7 +57,7 @@ same holds for each window's page script and preload (`identity-page.js`,
 `voice-prints-preload.js`, `prompt-panel-page.js`, `prompt-panel-preload.js`)
 and for `identity-rules.js`, `capture-sign-in.js`, `detect-answer.js`,
 `prompt-panel.js`, `prompt-panel.html`, `naming-decision.js`,
-`prompt-flow.js`, and the admin's Team members window
+`prompt-flow.js`, `mic-split.js`, and the admin's Team members window
 (`team-notice.js`, `team-notice.html`, `team-notice-page.js`,
 `team-notice-preload.js`). After
 any change to those, run `recorder/app/build-app.sh` AND relaunch the app —
