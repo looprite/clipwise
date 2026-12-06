@@ -20,6 +20,22 @@
 // only the recorder's voice prints read it, so without the flag the key is
 // left out and nothing else in the sidecar changes.
 //
+// Mic-only mode (SAA-405 P1):
+//
+//   diarize --mic-only <mic.wav> <tap-16k.wav> <models-dir> <mic-diarize-<stem>.json>
+//
+// Splits the member's mic into its voices, for the recorder to pick the
+// member's voice and assign mic lines (recorder/app/mic-split.js). The mic is
+// the echo-cleaned copy when there is one (capture-cli.ts chooses). Every mic
+// cluster is reported, each with a status (classifyMicClusters): under_min
+// below minimumVoiceSeconds, bleed when it matches a far-end voice at or above
+// micBleedCosineThreshold, otherwise kept. A short cluster is still reported,
+// so the recorder can tell a second person under 15 s was there. The tap is
+// diarized only to get the far-end voices for the bleed test; those embeddings
+// are never written. A kept cluster's embedding is written only with
+// CLIPWISE_SAVE_HOST_PRINT=1, as for the call's voices. Voice numbers are left
+// to the recorder, which knows the call's own.
+//
 // No network, ever. `ModelHub.offlineMode = true` is set before the models
 // are loaded — with it on, a missing or revision-mismatched cache throws a
 // typed error instead of FluidAudio silently reaching HuggingFace (or, worse,
@@ -158,6 +174,49 @@ if arguments.count == 2, arguments[1] == "--check-sidecar-embedding" {
     exit(failures == 0 ? 0 : 1)
 }
 
+// Regression check for the mic-only mode's cluster rules (SAA-405 P1): no
+// models, no audio. Runs against VoiceRules' own values, so moving either one
+// past its edge fails a case.
+//
+// Usage: diarize --check-mic-split
+if arguments.count == 2, arguments[1] == "--check-mic-split" {
+    var failures = 0
+    func expect(_ name: String, _ got: String, _ expected: String) {
+        let ok = got == expected
+        print("\(ok ? "PASS" : "FAIL") \(name)\(ok ? "" : " — got \(got), expected \(expected)")")
+        if !ok { failures += 1 }
+    }
+    // The 15 s edge: below it a cluster counts toward no voice.
+    expect("14.99 s is under_min", micClusterStatus(totalSeconds: 14.99, bleedSimilarity: nil), "under_min")
+    expect("15.0 s is kept", micClusterStatus(totalSeconds: 15.0, bleedSimilarity: nil), "kept")
+    // The 0.55 bleed edge, at or above it a far-end voice.
+    expect("bleed 0.5499 is kept", micClusterStatus(totalSeconds: 60, bleedSimilarity: 0.5499), "kept")
+    expect("bleed 0.55 is bleed", micClusterStatus(totalSeconds: 60, bleedSimilarity: 0.55), "bleed")
+    expect("no far-end voice to compare is kept", micClusterStatus(totalSeconds: 60, bleedSimilarity: nil), "kept")
+    expect("short and bleed both is under_min (short counts first)", micClusterStatus(totalSeconds: 5, bleedSimilarity: 0.9), "under_min")
+    // Every cluster is counted, before any rule: a short one is reported, not dropped.
+    let a: [Float] = [1, 0, 0]
+    let b: [Float] = [0, 1, 0]
+    let c: [Float] = [0, 0, 1]
+    let decided = classifyMicClusters(
+        [MicClusterIn(label: "S2", totalSeconds: 40, embedding: b),
+         MicClusterIn(label: "S1", totalSeconds: 90, embedding: a),
+         MicClusterIn(label: "S3", totalSeconds: 6, embedding: b),
+         MicClusterIn(label: "S4", totalSeconds: 30, embedding: c)],
+        farEnd: [c])
+    expect("every cluster reported, in label order", decided.map { $0.label }.joined(separator: ","), "S1,S2,S3,S4")
+    expect("statuses: two kept, one under_min, one bleed",
+           decided.map { $0.status }.joined(separator: ","), "kept,kept,under_min,bleed")
+    expect("bleed similarity reported against the best far-end voice",
+           decided.map { $0.bleedSimilarity.map { String(format: "%.2f", $0) } ?? "nil" }.joined(separator: ","), "0.00,0.00,0.00,1.00")
+    expect("no far-end voices: similarity nil, nothing is bleed",
+           classifyMicClusters([MicClusterIn(label: "S1", totalSeconds: 20, embedding: a)], farEnd: [])
+               .map { "\($0.status)/\($0.bleedSimilarity.map { "\($0)" } ?? "nil")" }.joined(), "kept/nil")
+    let total = 10
+    print("\n\(total - failures)/\(total) passed")
+    exit(failures == 0 ? 0 : 1)
+}
+
 #if arch(arm64)
 #else
 FileHandle.standardError.write(
@@ -165,22 +224,26 @@ FileHandle.standardError.write(
 exit(3)
 #endif
 
-guard arguments.count == 5 else {
+// The mic-only mode (SAA-405 P1) takes the mic first: it is the file being split.
+let micOnly = arguments.count == 6 && arguments[1] == "--mic-only"
+let positional = Array(arguments.dropFirst(micOnly ? 2 : 1))
+guard positional.count == 4 else {
     FileHandle.standardError.write(
-        "usage: diarize <tap-16k.wav> <mic-16k.wav> <models-dir> <output.json>\n".data(
+        ("usage: diarize <tap-16k.wav> <mic-16k.wav> <models-dir> <output.json>\n" +
+            "       diarize --mic-only <mic.wav> <tap-16k.wav> <models-dir> <mic-diarize-output.json>\n").data(
             using: .utf8)!)
     exit(2)
 }
-let tapPath = arguments[1]
-let micPath = arguments[2]
+let tapPath = micOnly ? positional[1] : positional[0]
+let micPath = micOnly ? positional[0] : positional[1]
 // The PARENT of where the models actually live. FluidAudio's ModelHub joins
 // `repo.folderName` ("speaker-diarization" for the diarizer repo — confirmed
 // against Sources/FluidAudio/ModelNames.swift) onto whatever directory is
 // passed to `OfflineDiarizerModels.load(from:)`, so the 7 model files and
 // the `.fluidaudio-revision` marker sit at `<modelsParentDir>/speaker-
 // diarization/`, one level below this argument — not directly inside it.
-let modelsParentDir = URL(fileURLWithPath: arguments[3])
-let outputPath = arguments[4]
+let modelsParentDir = URL(fileURLWithPath: positional[2])
+let outputPath = positional[3]
 
 // Cosine-similarity cut-off for the host-echo check (SAA-194 §4) — a
 // completely different quantity from the diarizer's own clustering
@@ -226,7 +289,150 @@ let diarizationClusteringThreshold: Double = 0.6
 // interjections from someone else, misread as "100% Jon." 15s is well
 // above that scale (five ~1.5s interjections) while still comfortably
 // below any real participant's contribution to a multi-minute call.
-let minimumVoiceSeconds: Double = 15.0
+// The mic-only mode uses the same value (SAA-405 decision 8), so it lives in
+// VoiceRules, which the checks can reach before this line has run.
+let minimumVoiceSeconds: Double = VoiceRules.minimumVoiceSeconds
+
+// Values the mic-only mode's rules need, as static members so the pure checks
+// near the top of this file can read them (a top-level `let` there would not
+// yet be set).
+enum VoiceRules {
+    static let minimumVoiceSeconds: Double = 15.0
+    // A mic cluster this close to any far-end voice is bleed, the far end
+    // heard through the room (SAA-405 decision 4). Its own value, not
+    // hostEchoCosineThreshold's, though both are 0.55 today.
+    static let micBleedCosineThreshold: Float = 0.55
+}
+
+// One mic cluster's status (SAA-405 P1). Short counts first: a cluster under
+// the minimum is under_min whatever it matches, so the recorder sees it.
+func micClusterStatus(
+    totalSeconds: Double, bleedSimilarity: Float?,
+    minimumSeconds: Double = VoiceRules.minimumVoiceSeconds,
+    bleedThreshold: Float = VoiceRules.micBleedCosineThreshold
+) -> String {
+    if totalSeconds < minimumSeconds { return "under_min" }
+    if let bleedSimilarity, bleedSimilarity >= bleedThreshold { return "bleed" }
+    return "kept"
+}
+
+struct MicClusterIn {
+    let label: String
+    let totalSeconds: Double
+    let embedding: [Float]
+}
+
+struct MicClusterDecision {
+    let label: String
+    let totalSeconds: Double
+    let embedding: [Float]
+    let status: String
+    let bleedSimilarity: Float?
+}
+
+// Every mic cluster, in label order, each with its status and its best score
+// against the far-end voices (nil when there are none). None is left out.
+func classifyMicClusters(_ clusters: [MicClusterIn], farEnd: [[Float]]) -> [MicClusterDecision] {
+    clusters.sorted { $0.label < $1.label }.map { c in
+        let bleed = farEnd.map { cosineSimilarity(c.embedding, $0) }.max()
+        return MicClusterDecision(
+            label: c.label, totalSeconds: c.totalSeconds, embedding: c.embedding,
+            status: micClusterStatus(totalSeconds: c.totalSeconds, bleedSimilarity: bleed),
+            bleedSimilarity: bleed)
+    }
+}
+
+struct MicClusterOut: Codable {
+    let label: String
+    let totalSeconds: Double
+    let status: String
+    let bleedSimilarity: Float?
+    // Kept clusters only, and only with CLIPWISE_SAVE_HOST_PRINT=1.
+    let embedding: [Float]?
+}
+
+struct MicSegmentOut: Codable {
+    let start: Double
+    let end: Double
+    let label: String
+}
+
+struct MicDiarizeOut: Codable {
+    let version: Int
+    let model: String
+    let modelRevision: String
+    // "aec" for the echo-cleaned mic, "raw" otherwise, by the file's name.
+    let input: String
+    let minimumVoiceSeconds: Double
+    let bleedThreshold: Float
+    let processingTimeSeconds: Double
+    let clusters: [MicClusterOut]
+    let segments: [MicSegmentOut]
+    let error: String?
+}
+
+func writeMicDiarize(_ out: MicDiarizeOut) {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    guard let data = try? encoder.encode(out) else {
+        FileHandle.standardError.write("diarize: failed to encode the mic-only output\n".data(using: .utf8)!)
+        return
+    }
+    try? data.write(to: URL(fileURLWithPath: outputPath))
+}
+
+func micInputKind(_ path: String) -> String {
+    path.hasSuffix(".aec.wav") ? "aec" : "raw"
+}
+
+// The mic-only run (SAA-405 P1): the mic split, the tap split for the bleed
+// test, one file out. Throws to the caller's catch, which writes the error.
+func runMicOnly(manager: OfflineDiarizerManager, modelRevision: String) async throws {
+    guard FileManager.default.fileExists(atPath: micPath) else {
+        throw NSError(domain: "diarize", code: 3, userInfo: [NSLocalizedDescriptionKey: "no mic file at \(micPath)"])
+    }
+    // Without the tap there is nothing to test bleed against, and a far-end
+    // voice could pass as a room voice: refused rather than guessed.
+    guard FileManager.default.fileExists(atPath: tapPath) else {
+        throw NSError(domain: "diarize", code: 4, userInfo: [NSLocalizedDescriptionKey: "no tap file at \(tapPath)"])
+    }
+    let start = Date()
+    let micResult = try await manager.process(URL(fileURLWithPath: micPath))
+    let tapResult = try await manager.process(URL(fileURLWithPath: tapPath))
+    let processingTime = Date().timeIntervalSince(start)
+
+    let farEnd = meanEmbeddings(tapResult.segments).values.map { $0.embedding }
+    let decided = classifyMicClusters(
+        meanEmbeddings(micResult.segments).map { MicClusterIn(label: $0.key, totalSeconds: $0.value.totalSeconds, embedding: $0.value.embedding) },
+        farEnd: farEnd)
+    for d in decided {
+        FileHandle.standardError.write(
+            ("diarize: mic-only cluster \(d.label) — \(String(format: "%.1f", d.totalSeconds))s, " +
+                "bleed_similarity=\(d.bleedSimilarity.map { String(format: "%.3f", $0) } ?? "none"), \(d.status)\n").data(using: .utf8)!)
+    }
+    let keep = keepsVoiceEmbeddings(ProcessInfo.processInfo.environment)
+    writeMicDiarize(MicDiarizeOut(
+        version: 1, model: "fluidaudio-community-1", modelRevision: modelRevision,
+        input: micInputKind(micPath),
+        minimumVoiceSeconds: VoiceRules.minimumVoiceSeconds,
+        bleedThreshold: VoiceRules.micBleedCosineThreshold,
+        processingTimeSeconds: processingTime,
+        clusters: decided.map {
+            MicClusterOut(label: $0.label, totalSeconds: $0.totalSeconds, status: $0.status,
+                          bleedSimilarity: $0.bleedSimilarity,
+                          embedding: keep && $0.status == "kept" ? $0.embedding : nil)
+        },
+        segments: micResult.segments.map {
+            MicSegmentOut(start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds), label: $0.speakerId)
+        },
+        error: nil))
+    FileHandle.standardError.write(
+        ("diarize: mic-only — \(decided.count) cluster(s): " +
+            "kept=\(decided.filter { $0.status == "kept" }.count) " +
+            "under_min=\(decided.filter { $0.status == "under_min" }.count) " +
+            "bleed=\(decided.filter { $0.status == "bleed" }.count), " +
+            "\(String(format: "%.1f", processingTime))s, input=\(micInputKind(micPath))\n").data(using: .utf8)!)
+}
 
 // Clip selection for naming (SAA-195): up to this many clips per voice, each
 // within this length range, single-voice only — no overlap with another
@@ -343,6 +549,14 @@ func writeHostPrint(_ hostPrint: HostPrintOut) {
 }
 
 func fail(_ message: String) -> Never {
+    if micOnly {
+        writeMicDiarize(MicDiarizeOut(
+            version: 1, model: "fluidaudio-community-1", modelRevision: "", input: micInputKind(micPath),
+            minimumVoiceSeconds: VoiceRules.minimumVoiceSeconds, bleedThreshold: VoiceRules.micBleedCosineThreshold,
+            processingTimeSeconds: 0, clusters: [], segments: [], error: message))
+        FileHandle.standardError.write("diarize: \(message)\n".data(using: .utf8)!)
+        exit(1)
+    }
     writeSidecar(
         DiarizeSidecar(
             model: "fluidaudio-community-1", modelRevision: "",
@@ -603,6 +817,13 @@ do {
         )
         let manager = OfflineDiarizerManager(config: offlineConfig)
         manager.initialize(models: models)
+
+        // The mic-only mode (SAA-405 P1) shares the models and the
+        // configuration above, and nothing below.
+        if micOnly {
+            try await runMicOnly(manager: manager, modelRevision: modelRevision)
+            exit(0)
+        }
 
         let start = Date()
         // No speaker-count hint on the tap track — SAA-194's whole point is
