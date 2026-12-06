@@ -1,8 +1,9 @@
 // The database-free capture pipeline (SAA-227 decision 8), beside the direct one
 // (cli.ts → run-capture.ts). It does on the Mac only what needs the Mac: transcribe
-// (transcribe.py, which starts diarize early), classify, the diarize sidecar, and
-// the naming data. Ingest, the split and extraction are the server's, after the
-// recorder uploads the capture (main.js builds the body from what this leaves).
+// (transcribe.py, which starts diarize early), classify, the diarize sidecar, the
+// member's mic split (diarize --mic-only, SAA-405), and the naming data. Ingest,
+// the split and extraction are the server's, after the recorder uploads the
+// capture (main.js builds the body from what this leaves).
 //
 // It loads no database code and needs no API key: nothing it imports reaches
 // db/index.ts, which refuses to load without DATABASE_URL.
@@ -14,7 +15,7 @@
 //   tsx src/pipeline/capture-cli.ts <capture_dir> --stem <stem>
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { classifyCapture, type CaptureClassification, type TranscriptContent } from "./classify-capture.js";
 import { generateVoiceNamingData, sidecarForCapture, type DiarizeSidecar } from "./voice-clips.js";
@@ -168,6 +169,8 @@ export async function runCapturePipelineWithoutDatabase(dir: string, stem: strin
 
   // --- diarize: the early sidecar, or the binary; best-effort, never a failure ---
   begin("diarize");
+  // No earlier run's mic split is ever read as this one's, whichever branch runs.
+  rmSync(join(dir, `mic-diarize-${stem}.json`), { force: true });
   const skip = (reason: string, extra: Record<string, unknown> = {}): void => {
     log(`diarize: skipped — ${reason}`);
     finish("diarize", "skipped", { reason, ...extra });
@@ -181,6 +184,7 @@ export async function runCapturePipelineWithoutDatabase(dir: string, stem: strin
     skip(`tap 16k wav not found at ${tapWav}`);
   } else {
     let got: { sidecar: DiarizeSidecar; usedEarly: boolean; reason: string } | null = null;
+    let failure: string | null = null;
     try {
       got = sidecarForCapture(join(dir, `diarize-${stem}.json`), tapWav, micWav, () => {
         if (!existsSync(diarizeBin)) throw new Error(`recorder/diarize binary not found at ${diarizeBin}`);
@@ -188,10 +192,15 @@ export async function runCapturePipelineWithoutDatabase(dir: string, stem: strin
         return JSON.parse(readFileSync(join(dir, `diarize-${stem}.json`), "utf8")) as DiarizeSidecar;
       });
     } catch (err) {
-      skip(`diarize tool failed: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+      failure = `diarize tool failed: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`;
     }
-    if (got && got.sidecar.error) {
-      skip(`diarize tool reported an error: ${got.sidecar.error}`);
+    // The member's mic split (SAA-405 P2), before the step is settled, so the
+    // capture is not sent until it has run. Whatever the call's own split did.
+    const micSplit = runMicOnly(dir, stem, tapWav);
+    if (failure) {
+      skip(failure, { mic_split: micSplit });
+    } else if (got && got.sidecar.error) {
+      skip(`diarize tool reported an error: ${got.sidecar.error}`, { mic_split: micSplit });
     } else if (got) {
       const voices = got.sidecar.voices.length;
       // The naming window is offered for a call the server could split: two
@@ -208,10 +217,48 @@ export async function runCapturePipelineWithoutDatabase(dir: string, stem: strin
         }
       }
       log(`diarize: ${voices} voice(s) (${got.usedEarly ? "early run" : "ran the binary"}), naming data ${namingData ? "written" : "not written"}`);
-      finish("diarize", "ok", { voices_found: voices, used_early: got.usedEarly, reason: got.reason, naming_data: namingData, naming_error: namingError });
+      finish("diarize", "ok", { voices_found: voices, used_early: got.usedEarly, reason: got.reason, naming_data: namingData, naming_error: namingError, mic_split: micSplit });
     }
   }
   return sidecar;
+}
+
+// The member's mic split (SAA-405 P1, P2): diarize's mic-only mode, on the
+// echo-cleaned mic when transcribe.py made one (mic-<stem>.16k.aec.wav), else
+// the raw 16k mic. Best-effort, as the call's own split: a missing binary or
+// mic, a failure or a timeout leaves no usable mic-diarize-<stem>.json, and the
+// recorder then sends no micSplit (today's behaviour). Any earlier file is
+// removed first, so it is never read as this run's. The log holds counts only.
+export type MicOnlyResult = { ran: boolean; input: "aec" | "raw" | null; reason: "ok" | "no_mic" | "no_binary" | "error" | "failed" };
+export function runMicOnly(dir: string, stem: string, tapWav: string, bin: string = DIARIZE_BIN, models: string = DIARIZE_MODELS): MicOnlyResult {
+  const out = join(dir, `mic-diarize-${stem}.json`);
+  const aec = join(dir, `mic-${stem}.16k.aec.wav`);
+  const raw = join(dir, `mic-${stem}.16k.wav`);
+  const mic = existsSync(aec) ? aec : existsSync(raw) ? raw : null;
+  const input = mic === null ? null : mic === aec ? "aec" : "raw";
+  rmSync(out, { force: true });
+  if (!mic) {
+    log("mic split: skipped — no 16k mic");
+    return { ran: false, input, reason: "no_mic" };
+  }
+  if (!existsSync(bin)) {
+    log(`mic split: skipped — recorder/diarize binary not found at ${bin}`);
+    return { ran: false, input, reason: "no_binary" };
+  }
+  try {
+    execFileSync(bin, ["--mic-only", mic, tapWav, models, out], { stdio: "inherit", timeout: 120_000 });
+    const doc = JSON.parse(readFileSync(out, "utf8")) as { error?: string | null; clusters?: Array<{ status?: string }> };
+    if (doc.error || !Array.isArray(doc.clusters)) {
+      log("mic split: the tool reported an error");
+      return { ran: true, input, reason: "error" };
+    }
+    const count = (s: string) => doc.clusters!.filter((c) => c.status === s).length;
+    log(`mic split: ${doc.clusters.length} cluster(s), kept=${count("kept")} under_min=${count("under_min")} bleed=${count("bleed")} (input ${input})`);
+    return { ran: true, input, reason: "ok" };
+  } catch (err) {
+    log(`mic split: failed — ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+    return { ran: false, input, reason: "failed" };
+  }
 }
 
 function usage(): never {
