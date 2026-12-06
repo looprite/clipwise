@@ -168,9 +168,11 @@ from the repo root.
 (`server/node_modules/.bin/tsc`), and fails without them.
 
 ```sh
-(cd recorder/app && npm install && npx install-electron)
+(cd recorder/app && npm ci && node node_modules/electron/install.js && ./fix-electron-signature.sh)
 (cd server && npm ci)
 ```
+
+npm 11's `npm ci` doesn't download Electron (SAA-264).
 
 **Build and sign.** Produces `recorder/app/dist/Clipwise.app`, and ends with `built …` naming the
 commit.
@@ -206,10 +208,31 @@ open /Applications/Clipwise.app
 
 ## Publishing a release
 
-Written from one release, v0.1.202611101156 on 2026-11-10: these are the steps that release
-took, in order, and nothing else. `gh release list` shows earlier releases: the three before it
-(from v0.1.202611032040) carry the same three assets, and the seven before those carry the zip and
-`ffmpeg-9.0.2.tar.xz` only. How the earlier ones were published was not written down.
+Run `recorder/app/release/release-build.sh <commit>` from a login shell. Paste its block into
+Linear. Publishing is `release-publish.sh` (SAA-264 R4, not yet built). Until it lands, publish
+with the commands below, after Jon approves: the draft, then the publish, as two approvals.
+
+Keep the Mac's display awake for the whole run (stay at the Mac, or turn display sleep off): the
+Electron window checks fail when the display sleeps.
+
+**Checks a release runs,** in `release-build.sh`'s step 5, each on exit 0 with PASS lines and no
+FAIL line, from a fresh detached worktree at the release commit:
+
+- `check-test-identity.sh` first: no check names the installed app's identity.
+- Under plain `node`: `check-autostop`, `check-calendar-prefill`, `check-capture-files`,
+  `check-capture-payload`, `check-consent`, `check-day-logs`, `check-filevault`, `check-log-lines`,
+  `check-meetings`, `check-naming-decision`, `check-prompt-flow`, `check-silence-reminder`,
+  `check-start-gate`, `check-update-gate`, `check-voice-match`, `check-voice-prints`.
+- `check-silence-reminder` runs with no `CLIPWISE_REPLAY_DIR`: its 4 REPLAY cases each print
+  `REPLAY SKIPPED (no CLIPWISE_REPLAY_DIR)` and are counted as skipped, never as passed.
+- `check-detect-answer` under Electron's Node (`ELECTRON_RUN_AS_NODE=1`) and under plain `node`.
+- `check-capture-sign-in` under Electron's Node only. Under plain Node 26 it fails two cases, listed
+  in the block as known and not run.
+- `check-identity-window` and `check-prompt-panel`, each under its own app name.
+- The server checks that cover the pipeline files the app ships, under Node 22 with `DATABASE_URL`
+  unset: `check-assign-voice` and `check-early-sidecar`. `check-trash` and `check-access` write to
+  a database and are not run.
+- After the build: `check-release-zip.sh`, in step 7.
 
 A release is a GitHub Release whose tag is `v<version>`, holding three files from
 `recorder/app/dist/`: `Clipwise-darwin-arm64-<version>.zip` (what installed copies update to: the
@@ -234,6 +257,7 @@ git ls-remote origin refs/heads/main          # <release commit>
 xcrun stapler validate recorder/app/dist/Clipwise.app
 xcrun stapler validate recorder/app/dist/Clipwise.dmg
 codesign --verify --deep --strict --verbose=2 recorder/app/dist/Clipwise.app
+codesign --verify --strict --verbose=2 recorder/app/dist/Clipwise.dmg
 spctl --assess --type execute --verbose=2 recorder/app/dist/Clipwise.app                                  # source=Notarized Developer ID
 spctl --assess --type open --context context:primary-signature --verbose=2 recorder/app/dist/Clipwise.dmg # source=Notarized Developer ID
 ```
@@ -277,6 +301,18 @@ git ls-remote origin refs/tags/v<version>     # nothing yet: the tag is made whe
 The view was compared with the local files: each asset's name, its `size` against the file's
 bytes, its `digest` against the file's SHA-256, and the body byte for byte against the notes file.
 
+Then the three assets were downloaded again into a new empty folder outside the repo, and each
+one's size and SHA-256 matched against the local file. A control pair of two different files must
+not match:
+
+```sh
+mkdir <new folder>
+gh release download v<version> --repo looprite/clipwise --dir <new folder>
+stat -f '%z %N' <new folder>/* recorder/app/dist/<each asset>     # equal sizes, pair by pair
+shasum -a 256 <new folder>/* recorder/app/dist/<each asset>       # equal SHA-256, pair by pair
+cmp <new folder>/Clipwise.dmg recorder/app/dist/ffmpeg-9.0.2.tar.xz   # control: differs
+```
+
 **Publish, then read back.** The publish command's output is not the confirmation:
 
 ```sh
@@ -285,6 +321,8 @@ git ls-remote origin refs/tags/v<version>     # <release commit>
 gh release list --repo looprite/clipwise --limit 3     # <version> marked Latest
 curl -s -w '\nhttp=%{http_code}\n' https://update.electronjs.org/looprite/clipwise/darwin-arm64/<previous version>
 # http=200, and its "url" ends in Clipwise-darwin-arm64-<version>.zip
+curl -s -w '\nhttp=%{http_code}\n' https://update.electronjs.org/looprite/clipwise/darwin-arm64/<version>
+# http=204: nothing newer than the new version
 ```
 
 Not part of that release: installing it by hand on this Mac (installed copies update through the

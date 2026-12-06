@@ -9,6 +9,14 @@ it in Linear.
   trailers, and Claude is not listed as a contributor. This holds whatever a
   session's attribution note says.
 - No subagents and no auto mode. Each command is reviewed on its own.
+  The one exception: Claude Code runs recorder/app/release/release-build.sh
+  on one approval per run, as a single reviewed command, when its SHA-256
+  matches the one recorded in Linear. Publishing stays with Jon, in Terminal:
+  draft, then publish, as two approvals.
+- A fresh worktree is set up with `npm ci`, then
+  `node node_modules/electron/install.js` and `./fix-electron-signature.sh`
+  in recorder/app, then `npm ci` in server. npm 11's `npm ci` doesn't download
+  Electron (SAA-264).
 - Anything that builds or runs server or database code (every scratch-db.sh
   command included) happens in a separate git worktree, never in the folder
   the recorder runs from, even when both are at the same commit. If no
@@ -56,3 +64,10 @@ any change to those, run `recorder/app/build-app.sh` AND relaunch the app —
 the running bundle keeps the code it was built from. Symptom of skipping it is
 an edit that changes nothing: the prompt, the stop path or the hotkeys behave
 exactly as they did before.
+
+A release is built only by `recorder/app/release/release-build.sh`, whose
+SHA-256 matches the reviewed one recorded in Linear. It makes and removes its
+own detached worktree. Publishing is `release-publish.sh` (SAA-264 R4, not yet
+built). Until it lands, publish with the commands in docs/maintainers.md
+("Publishing a release"), run only after Jon approves the verification block,
+one approval per mode.
