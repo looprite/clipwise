@@ -33,6 +33,12 @@
 #                                 touches nothing (for showing the matching)
 #   scratch-db.sh run <check>     check-access | check-auth | check-trash, or any
 #                                 other src/**/check-*.ts by its file name
+#   CLIPWISE_REPLAY_DIR=<dir> scratch-db.sh run <check>
+#                                 the same, and the check is given
+#                                 CLIPWISE_REPLAY_DIR (a replay's inputs, SAA-405).
+#                                 Refused unless <dir> exists, is a folder
+#                                 outside this checkout and outside any git
+#                                 working tree, and has mode 700
 #   scratch-db.sh serve           the server (src/index.ts) on the scratch branch,
 #                                 at http://localhost:3000, after the guard, with
 #                                 VOYAGE_API_KEY from ~/.config/clipwise/dev.env
@@ -242,6 +248,9 @@ clean_exec() {
         # A password for `cli ... --password-env CLIPWISE_CLI_PASSWORD`, taken from
         # the caller's environment (see cmd_cli); left unset when not given.
         CLIPWISE_CLI_PASSWORD) [ -z "${CLI_PASSWORD_VALUE:-}" ] || export CLIPWISE_CLI_PASSWORD="$CLI_PASSWORD_VALUE" ;;
+        # A replay's input folder for `run` (SAA-405), checked in cmd_run; left
+        # unset when not given.
+        CLIPWISE_REPLAY_DIR) [ -z "${REPLAY_DIR_VALUE:-}" ] || export CLIPWISE_REPLAY_DIR="$REPLAY_DIR_VALUE" ;;
         AUTH_PASSWORD_ENABLED) export AUTH_PASSWORD_ENABLED=true ;;
         # As on hosted (fly.toml): only looprite.ai emails become users, and Google is asked for that domain (hd).
         AUTH_ALLOWED_EMAIL_DOMAIN) export AUTH_ALLOWED_EMAIL_DOMAIN=looprite.ai ;;
@@ -571,6 +580,25 @@ check_script() {
 cmd_run() {
   local check="${1:-}" script
   CHECK_CONTROL_VALUE="${CLIPWISE_CHECK_CONTROL:-}"
+  # A replay's inputs (SAA-405 R2): real call data stays outside the checkout,
+  # in a folder only its owner can open. Resolved without symlinks before the
+  # checks, and passed on resolved.
+  REPLAY_DIR_VALUE=""
+  if [ -n "${CLIPWISE_REPLAY_DIR:-}" ]; then
+    local repo replay mode
+    [ -d "$CLIPWISE_REPLAY_DIR" ] || refuse "CLIPWISE_REPLAY_DIR is not an existing folder"
+    replay="$(cd "$CLIPWISE_REPLAY_DIR" && pwd -P)" || refuse "CLIPWISE_REPLAY_DIR cannot be opened"
+    repo="$(cd "$SERVER_DIR/.." && pwd -P)"
+    case "$replay/" in "$repo"/*) refuse "CLIPWISE_REPLAY_DIR is inside this checkout ($repo)" ;; esac
+    # Nor any other git working tree (another checkout, a worktree), where a
+    # stray `git add` could pick it up.
+    if git -C "$replay" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      refuse "CLIPWISE_REPLAY_DIR is inside a git working tree ($(git -C "$replay" rev-parse --show-toplevel 2>/dev/null))"
+    fi
+    mode="$(stat -f %Lp "$replay")" || refuse "CLIPWISE_REPLAY_DIR: cannot read its mode"
+    [ "$mode" = 700 ] || refuse "CLIPWISE_REPLAY_DIR has mode $mode, not 700"
+    REPLAY_DIR_VALUE="$replay"
+  fi
   script="$(check_script "$check")" \
     || refuse "usage: scratch-db.sh run <check>: check-access | check-auth | check-trash, or the file name of one src/**/check-*.ts (got '$check')"
   scratch_ready
@@ -593,7 +621,7 @@ cmd_run() {
       exit "${PIPESTATUS[0]}"
       ;;
     *)
-      clean_exec "$F" DATABASE_URL CLIPWISE_CHECK_SCRATCH_DB CLIPWISE_CHECK_CONTROL BETTER_AUTH_SECRET BETTER_AUTH_URL AUTH_PASSWORD_ENABLED CALL_TEXT_KEY -- \
+      clean_exec "$F" DATABASE_URL CLIPWISE_CHECK_SCRATCH_DB CLIPWISE_CHECK_CONTROL CLIPWISE_REPLAY_DIR BETTER_AUTH_SECRET BETTER_AUTH_URL AUTH_PASSWORD_ENABLED CALL_TEXT_KEY -- \
         npx --no-install tsx "$script" 2>&1 | scrub
       exit "${PIPESTATUS[0]}"
       ;;
