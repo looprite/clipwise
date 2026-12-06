@@ -1,7 +1,9 @@
-// The one place a recording's transcript is read from the database. Both the
-// GET /recordings/:id/transcript route (what the MCP tool get_transcript
-// calls) and the saved transcript file (SAA-199) read through this, so the
-// file and what Claude sees can't disagree about who said what.
+// The one place a recording's transcript is read from the database. The MCP
+// tool get_transcript (services/transcript.ts getTranscriptPage), the
+// GET /recordings/:id/transcript route (getTranscriptFor, which returns the rows
+// as stored, without the naming rules) and the saved transcript file (SAA-199)
+// all read through this, so the file and what Claude sees can't disagree about
+// who said what.
 
 import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
