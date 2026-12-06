@@ -18,9 +18,12 @@
 #   4  setup: npm ci, Electron's install.js, fix-electron-signature.sh, the
 #      pinned Electron version, npm ci in server, a clean worktree
 #   5  checks: check-test-identity.sh, then every check of the 12-02 list under
-#      the Node each needs, check-prompt-panel, and the server checks that cover
-#      the pipeline files the app ships
-#   6  --checks-only stops here: "checks only, nothing built"
+#      the Node each needs, check-mic-split, check-prompt-panel, the server
+#      checks that cover the pipeline files the app ships, and diarize's
+#      --check-mic-split against the diarize this worktree builds (the same
+#      swift build build-app.sh runs in step 7, which then reuses it)
+#   6  --checks-only stops here: "checks only, no app built (diarize compiled for
+#      its check)"
 #   7  build-app.sh, build-info, the bundle against the worktree, notarize.sh,
 #      stapler, codesign, spctl, the release zip unpacked, check-release-zip.sh
 #   8  the zip, .dmg and ffmpeg source copied to ~/clipwise-release/<version>/,
@@ -33,7 +36,8 @@
 # Each step logs to its own file in the run folder and checks its own exit
 # code. A check passes on exit 0 with PASS lines and no FAIL line; a SKIP is
 # counted apart and is never a pass. Any failure prints
-# "STOPPED at step N (<name>): exit <code>", keeps the worktree, prints its path
+# "STOPPED at step N (<name>): exit <code>", then the step log's FAIL lines (up
+# to 20, verbatim) and its last 25 lines, keeps the worktree, prints its path
 # and the command that removes it, and exits non-zero.
 #
 # No secret is printed: no set -x and no environment dump. Of
@@ -79,6 +83,14 @@ stop() {
     echo "STOPPED at step $STEP ($STEP_NAME): exit $rc"
     if [ -n "$LOG" ] && [ -f "$LOG" ]; then
         echo "log: $LOG"
+        # A check's FAIL lines can sit above the tail (a check that prints its
+        # temporary folders last, for one), so they are shown on their own.
+        local fails
+        fails="$(awk '/^FAIL[ \t]/ { print; if (++n == 20) exit }' "$LOG")"
+        if [ -n "$fails" ]; then
+            echo "--- its FAIL lines (up to 20)"
+            echo "$fails"
+        fi
         echo "--- its last 25 lines"
         tail -n 25 "$LOG"
         echo "---"
@@ -304,7 +316,7 @@ if [ "$TI_RC" -ne 0 ]; then stop "$TI_RC"; fi
 if [ "$TI_LAST" != "check-test-identity: passed" ]; then stop 1; fi
 record "check check-test-identity" "exit=$TI_RC | $(awk '/^scanned /' "$LOG") | $TI_LAST"
 
-for c in autostop calendar-prefill capture-files capture-payload consent day-logs filevault log-lines meetings naming-decision prompt-flow; do
+for c in autostop calendar-prefill capture-files capture-payload consent day-logs filevault log-lines meetings mic-split naming-decision prompt-flow; do
     check "check-$c" 0 node "check-$c.js"
 done
 check check-silence-reminder 4 env -u CLIPWISE_REPLAY_DIR node check-silence-reminder.js
@@ -321,12 +333,25 @@ check check-prompt-panel 0 node check-prompt-panel.js
 # The server files the app ships (build-app.sh: capture-cli, capture-recover,
 # classify-capture, voice-clips, trash-marker). check-assign-voice imports
 # voice-clips.ts; check-early-sidecar reads capture-cli.ts and voice-clips.ts;
+# check-mic-only runs capture-cli.ts's runMicOnly (SAA-405 P2);
 # check-identity-window above runs capture-recover.ts's unfinishedCaptures. No
 # database: DATABASE_URL is unset for each.
 cd "$SERVER"
 check server-check-assign-voice 0 env -u DATABASE_URL "$NODE22" node_modules/.bin/tsx src/pipeline/check-assign-voice.ts
 check server-check-early-sidecar 0 env -u DATABASE_URL "$NODE22" node_modules/.bin/tsx src/pipeline/check-early-sidecar.ts
+check server-check-mic-only 0 env -u DATABASE_URL "$NODE22" node_modules/.bin/tsx src/pipeline/check-mic-only.ts
 cd "$APPDIR"
+
+# The diarize binary the app ships (SAA-405 P1): built here with build-app.sh's
+# own command, so the binary checked is the one step 7 bundles (build-app.sh's
+# swift build finds it up to date). --check-mic-split needs no models or audio.
+begin 5 diarize-build
+run swift build -c release --package-path "$WT/recorder/diarize"
+DIARIZE_BIN="$WT/recorder/diarize/.build/release/diarize"
+if [ ! -x "$DIARIZE_BIN" ]; then say "no diarize binary at $DIARIZE_BIN"; stop 1; fi
+say "built: $DIARIZE_BIN"
+record "diarize build" "swift build -c release --package-path recorder/diarize: exit 0"
+check diarize-check-mic-split 0 "$DIARIZE_BIN" --check-mic-split
 
 record "known, not run" "check-capture-sign-in under plain Node 26.11.1 fails 2 cases (decision 6): 'two matching GETs on two connections opened together: onCode runs once, and both replies are 200'; 'two-connection repeat: onRepeat runs exactly once, given nothing'"
 record "not run (need a database)" "server check-trash (lib/trash-marker.ts) and check-access (classify-capture.ts, capture routes) write rows to a database"
@@ -334,8 +359,8 @@ record "not run (need a database)" "server check-trash (lib/trash-marker.ts) and
 # --- 6. --checks-only ---------------------------------------------------------
 
 if [ "$MODE" = checks-only ]; then
-    echo "checks only, nothing built"
-    record "build" "none: checks only, nothing built"
+    echo "checks only, no app built (diarize compiled for its check)"
+    record "build" "none: checks only, no app built (diarize compiled for its check)"
     BLOCK_FILE="$RUN_DIR/verification-build.txt"
 else
 
@@ -480,12 +505,13 @@ REQUIRED=(
     "check check-autostop" "check check-calendar-prefill" "check check-capture-files"
     "check check-capture-payload" "check check-consent" "check check-day-logs"
     "check check-filevault" "check check-log-lines" "check check-meetings"
-    "check check-naming-decision" "check check-prompt-flow" "check check-silence-reminder"
+    "check check-mic-split" "check check-naming-decision" "check check-prompt-flow" "check check-silence-reminder"
     "check check-start-gate" "check check-update-gate" "check check-voice-match"
     "check check-voice-prints" "check check-detect-answer-electron"
     "check check-detect-answer-node" "check check-capture-sign-in-electron"
     "check check-identity-window" "check check-prompt-panel"
     "check server-check-assign-voice" "check server-check-early-sidecar"
+    "check server-check-mic-only" "diarize build" "check diarize-check-mic-split"
     "known, not run" "worktree removed"
 )
 if [ "$MODE" = full ]; then
