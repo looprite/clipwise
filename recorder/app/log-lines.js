@@ -96,6 +96,24 @@ function promptFlowLine(stem, action) {
     return `[clipwise-recorder] prompt-flow ${stem}: ${FLOW_ACTIONS.includes(action) ? action : 'other'}`;
 }
 
+// The member's mic split (SAA-405 P3), one line per capture at pipeline exit:
+// counts, yes/no and fixed words only (Step 0, 12-06), never a score, a line's
+// text or a name. Scores against the member's own print go to the score log
+// instead (mic-split.js micMatchScoreLine). Built from mic-split.js's counts
+// only. A reason or member_by outside the fixed set is logged as "other".
+const MIC_SPLIT_REASONS = ['no_voice', 'diarize_failed', 'no_mic', 'unreadable'];
+const MIC_MEMBER_BY = ['solo', 'print', 'none'];
+function micSplitLine(stem, decision, sent, reason) {
+    const c = (decision && decision.counts) || {};
+    const n = (x) => (Number.isInteger(x) && x >= 0 ? x : 0);
+    const yn = (x) => (x ? 'yes' : 'no');
+    const by = MIC_MEMBER_BY.includes(c.member_by) ? c.member_by : 'other';
+    const outcome = sent ? 'sent=yes' : `sent=no (${MIC_SPLIT_REASONS.includes(reason) ? reason : 'other'})`;
+    return `[clipwise-recorder] mic split ${stem}: clusters=${n(c.clusters)} kept=${n(c.kept)} under_min=${n(c.under_min)} bleed=${n(c.bleed)} `
+        + `own_print=${yn(c.own_print)} member=${yn(c.member)} member_by=${by} solo=${c.solo === true} `
+        + `mic_lines=${n(c.mic_lines)} member_lines=${n(c.member_lines)} other_lines=${n(c.other_lines)} unmarked=${n(c.unmarked)} ${outcome}`;
+}
+
 // An error as a code word only (SAA-260 step 5): err.code when it looks like
 // one (EISDIR, ENOENT, NO_NAME), else err.name when that does, else "error".
 // Anything else passed as a code (an address, a title) never reaches the log.
@@ -113,4 +131,5 @@ module.exports = {
     identityLine, voiceNamesLine,
     calendarPreviewLine, inviteeNamesLine, inviteeNamesFailedLine,
     DECISION_WHYS, namingDecisionLine, namingAnswerFailedLine, FLOW_ACTIONS, promptFlowLine,
+    MIC_SPLIT_REASONS, micSplitLine,
 };

@@ -254,6 +254,9 @@ cp "$APP_SRC/day-logs.js" "$C/Resources/app/day-logs.js"
 cp "$APP_SRC/capture-payload.js" "$C/Resources/app/capture-payload.js"
 cp "$APP_SRC/voice-prints.js" "$C/Resources/app/voice-prints.js"
 cp "$APP_SRC/voice-match.js" "$C/Resources/app/voice-match.js"
+# The member's mic split (SAA-405 P3). main.js and capture-payload.js require
+# it by relative path; a bundle without it fails to launch.
+cp "$APP_SRC/mic-split.js" "$C/Resources/app/mic-split.js"
 # The naming decision at stop and the stop prompt's flow (SAA-260 step 5);
 # main.js requires both by relative path.
 cp "$APP_SRC/naming-decision.js" "$C/Resources/app/naming-decision.js"

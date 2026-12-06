@@ -1,7 +1,8 @@
 // The body of POST /captures (server/src/routes/captures.ts captureSchema), from
 // the capture's files on disk: the transcript, the manifest, the classification
 // the pipeline recorded, the identity answer and the voice names when there are
-// any, and the voices diarize found. Throws when a file it needs is missing or
+// any, the voices diarize found, and the member's mic split when there is one
+// (mic-split-<stem>.json, SAA-405 P3). Throws when a file it needs is missing or
 // unreadable; the thrown error names the file, never what is in it.
 //
 // Moved out of main.js unchanged (SAA-260 step 3), so a plain-node check can
@@ -13,6 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const { assignVoice } = require('./identity-rules.js');
+const { readMicSplitDoc } = require('./mic-split.js');
 
 function buildCapturePayload(outdir, stem) {
     const readJson = (name) => {
@@ -78,12 +80,22 @@ function buildCapturePayload(outdir, stem) {
         const doc = readJson(`diarize-${stem}.json`);
         if (!doc.error && Array.isArray(doc.voices) && Array.isArray(doc.segments)) diarized = doc;
     } catch {}
-    const segments = transcript.segments.map((s) => {
+    const voices = diarized ? diarized.voices.map((v) => ({ voiceIndex: v.voiceIndex, totalSeconds: v.totalSeconds })) : undefined;
+    // The member's mic split (SAA-405 P3), from mic-split-<stem>.json, which
+    // main.js writes from mic-split.js: numbers only. Checked here against the
+    // voices and segments this body carries (readMicSplitDoc), and dropped on
+    // any failure, as when there is no file: the capture still goes, as today.
+    let mic = null;
+    try {
+        mic = readMicSplitDoc(readJson(`mic-split-${stem}.json`), { callVoices: voices || [], segments: transcript.segments });
+    } catch {}
+    const segments = transcript.segments.map((s, i) => {
         const seg = { track: s.track, startMs: s.start_ms, endMs: s.end_ms, text: s.text };
         if (diarized && s.track === 'them') {
             const voiceIndex = assignVoice(s.start_ms / 1000, s.end_ms / 1000, diarized.segments);
             if (voiceIndex !== null) seg.voiceIndex = voiceIndex;
         }
+        if (mic && s.track === 'me' && Object.prototype.hasOwnProperty.call(mic.lines, String(i))) seg.voiceIndex = mic.lines[String(i)];
         return seg;
     });
     return {
@@ -127,7 +139,8 @@ function buildCapturePayload(outdir, stem) {
         voiceNames,
         inviteeNames: Array.isArray(inviteeNames) && inviteeNames.length ? inviteeNames : undefined,
         calendarPreview,
-        voices: diarized ? diarized.voices.map((v) => ({ voiceIndex: v.voiceIndex, totalSeconds: v.totalSeconds })) : undefined,
+        voices,
+        micSplit: mic ? mic.micSplit : undefined,
     };
 }
 

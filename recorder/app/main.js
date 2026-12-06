@@ -47,6 +47,7 @@ const { buildCapturePayload: buildCapturePayloadIn } = require('./capture-payloa
 // Voice prints on this Mac, watch only (SAA-260 step 3): the store, enrolment,
 // deletion and the matcher's score log. Never uploaded.
 const voicePrintsModule = require('./voice-prints.js');
+const micSplitModule = require('./mic-split.js');
 const { matchCapture, rankAmong } = require('./voice-match.js');
 // Who each voice is before anyone is asked, and when a stop's window is shown
 // (SAA-260 step 5).
@@ -1410,6 +1411,37 @@ function voicePrintsAfterPipeline(stem) {
     } catch (err) {
         console.error(`[clipwise-recorder] voice prints ${stem}: after pipeline failed (${err.code || err.name})`);
     }
+}
+
+// The member's mic split (SAA-405 P3), after a capture's pipeline: which mic
+// voice is the member's and which voice each mic line goes to, written to
+// mic-split-<stem>.json for the send (capture-payload.js) and the own print
+// (voice-prints.js). Runs whether prints are on or off; with them on, the
+// member's own print (less this capture's contribution) picks the member on a
+// call that isn't solo, and the scores go to the score log. The day log gets
+// one line of counts. Never throws: on a failure no file is written, and the
+// capture is sent without a split, as today.
+function micSplitAfterPipeline(stem) {
+    try {
+        let self = null;
+        const on = voicePrintsOn();
+        if (on) {
+            try { self = voicePrints().matchProfiles(stem).self; } catch { self = null; }
+        }
+        const r = micSplitModule.writeMicSplitFor({ outdir: OUTDIR, stem, self });
+        console.error(logLines.micSplitLine(stem, r.decision, r.sent, r.reason));
+        const line = on ? micSplitModule.micMatchScoreLine({ stem, decision: r.decision, modelRevision: r.modelRevision, at: new Date().toISOString() }) : null;
+        if (line) voicePrints().appendScoreLines([line]);
+    } catch (err) {
+        console.error(`[clipwise-recorder] mic split ${stem}: failed (${err.code || err.name})`);
+    }
+}
+
+// At a capture's pipeline exit, normal or recovery: the mic split first, then
+// the voice prints, which read it (decided 12-06; mic-split.js
+// afterPipelineInOrder holds the order, and check-mic-split.js checks it).
+function afterPipeline(stem) {
+    micSplitModule.afterPipelineInOrder(stem, { writeMicSplit: micSplitAfterPipeline, voicePrintsAfter: voicePrintsAfterPipeline });
 }
 
 // After a send the server answered 200 or 201: its person ids for the voices.
@@ -3418,8 +3450,9 @@ function startPipeline(stem) {
         if (code === 0) {
             pipeline = null;
             // Before the drain above runs (setImmediate), so a capture is
-            // matched before its first send can enrol it (SAA-260 step 3).
-            voicePrintsAfterPipeline(stem);
+            // matched before its first send can enrol it (SAA-260 step 3),
+            // and its mic split is written before the send reads it (SAA-405).
+            afterPipeline(stem);
         } else {
             try {
                 fs.appendFileSync(
@@ -3526,7 +3559,7 @@ function startRecovery(reason, opts = {}) {
         // at or after this pass began, never every capture recovery looked at
         // ("complete" is written for each one already done, on every pass).
         // Matched before the drain sends them, as at a pipeline exit (SAA-260 step 3).
-        for (const recovered of queueRecoveredCaptures(triggeredAtMs)) voicePrintsAfterPipeline(recovered);
+        for (const recovered of queueRecoveredCaptures(triggeredAtMs)) afterPipeline(recovered);
         drainUploadQueue('recovery exit');
         // Read after the process is gone, not during — recovery.ts writes
         // recovery-<stem>.json and the capture's record before this exits, so

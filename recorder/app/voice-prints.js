@@ -192,14 +192,16 @@ function cleanName(x) {
     return typeof x === 'string' && x.trim() ? x.trim().replace(/\s+/g, ' ') : null;
 }
 
-// diarize-<stem>.json and the early run's diarize-<stem>.json.early.
-const DIARIZE_FILE = /^diarize-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z)\.json(\.early)?$/;
+// diarize-<stem>.json, the early run's diarize-<stem>.json.early, and the
+// mic-only mic-diarize-<stem>.json (SAA-405 P1).
+const DIARIZE_FILE = /^(?:mic-)?diarize-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z)\.json(\.early)?$/;
 
-// Removes voices[].embedding from the recordings folder's diarize files,
-// keeping everything else: each file that holds one is written again, less
-// that key, to a temp file beside it (same mode), then renamed over it. A file
-// with no embedding is not written. Never throws: a file that cannot be read
-// or written is counted in `failed` and left as it was.
+// Removes voices[].embedding from the recordings folder's diarize files, and
+// clusters[].embedding from the mic-only files (mic-diarize-<stem>.json,
+// SAA-405 P1), keeping everything else: each file that holds one is written
+// again, less that key, to a temp file beside it (same mode), then renamed over
+// it. A file with no embedding is not written. Never throws: a file that cannot
+// be read or written is counted in `failed` and left as it was.
 //   stem  only that capture's files; otherwise every capture's
 //   skip  (stem) -> true for a capture to leave alone (its pipeline is running)
 // -> { files, changed, skipped, failed }
@@ -216,7 +218,10 @@ function removeDiarizeEmbeddings(outdir, { stem = null, skip = () => false } = {
         const tmp = `${file}.strip`;
         try {
             const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-            const voices = doc && Array.isArray(doc.voices) ? doc.voices : [];
+            const voices = [
+                ...(doc && Array.isArray(doc.voices) ? doc.voices : []),
+                ...(doc && Array.isArray(doc.clusters) ? doc.clusters : []),
+            ];
             if (!voices.some((v) => v && typeof v === 'object' && Object.prototype.hasOwnProperty.call(v, 'embedding'))) continue;
             for (const v of voices) if (v && typeof v === 'object') delete v.embedding;
             const mode = fs.statSync(file).mode & 0o777;
@@ -423,35 +428,66 @@ function createVoicePrints({ supportDir, outdir, encrypt, decrypt, now = () => n
         }
     }
 
-    // diarize's host-print-<stem>.json: the member's own print from this
-    // capture, into `self`, then the file is deleted. While off, the file is
-    // only deleted. On a call whose answer says the mic was shared, the print
-    // holds a second voice by the member's own word, so it too is only deleted.
+    // This capture's contribution to the member's own print, into `self`
+    // (SAA-405 P6, decided 12-06). With the box unticked, a call adds only when
+    // mic-split-<stem>.json says one of:
+    //   solo      one mic cluster, none under 15 s: that cluster's embedding
+    //             from mic-diarize-<stem>.json, or, while there is no print yet
+    //             (not counting this capture's own contribution), diarize's
+    //             host-print-<stem>.json (the tap-silent mic audio, the bootstrap)
+    //   print     the member picked by the print on a call that isn't solo (two
+    //             or more clusters, or one with any under 15 s): that cluster's
+    //             embedding
+    // Nothing else adds. Either way host-print-<stem>.json is deleted. While
+    // off nothing is taken, and the file is only deleted. On a call whose
+    // answer says the mic was shared nothing is taken (SAA-260 11-07, kept
+    // until the box goes).
+    // -> 'none' | 'deleted_off' | 'skipped_mic_shared' | 'skipped_not_solo' |
+    //    'skipped_no_member' | 'ingested' | 'ingested_mic_cluster' | 'unreadable' | 'bad_stem'
     function ingestHostPrint(stem) {
         if (!STEM.test(stem)) return 'bad_stem';
         const file = path.join(outdir, `host-print-${stem}.json`);
-        if (!fs.existsSync(file)) return 'none';
-        if (!isEnabled()) {
-            fs.unlinkSync(file);
-            return 'deleted_off';
+        const splitFile = path.join(outdir, `mic-split-${stem}.json`);
+        if (!fs.existsSync(file) && !fs.existsSync(splitFile)) return 'none';
+        const done = (result) => {
+            try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+            return result;
+        };
+        if (!isEnabled()) return fs.existsSync(file) ? done('deleted_off') : 'none';
+        if (micSharedFor(stem)) return done('skipped_mic_shared');
+        let split = null;
+        try { split = readJsonIn(outdir, `mic-split-${stem}.json`); } catch {}
+        const store = load();
+        const others = store.self ? store.self.sources.filter((s) => s.stem !== stem) : [];
+        let vec = null;
+        let seconds = null;
+        let result;
+        const solo = !!(split && split.split && split.split.solo === true);
+        const byPrint = !!(split && split.member_by === 'print');
+        if (!solo && !byPrint) return done(others.length === 0 ? 'skipped_not_solo' : 'skipped_no_member');
+        if (solo && others.length === 0) {
+            let doc = null;
+            try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+            vec = normalise(doc && doc.embedding);
+            seconds = doc && typeof doc.seconds === 'number' ? doc.seconds : null;
+            result = 'ingested';
+        } else {
+            if (typeof split.member_label !== 'string') return done('skipped_no_member');
+            let mic = null;
+            try { mic = readJsonIn(outdir, `mic-diarize-${stem}.json`); } catch {}
+            const cluster = mic && Array.isArray(mic.clusters)
+                ? mic.clusters.find((c) => c && c.label === split.member_label && c.status === 'kept') : null;
+            vec = normalise(cluster && cluster.embedding);
+            seconds = cluster && typeof cluster.totalSeconds === 'number' ? cluster.totalSeconds : null;
+            result = 'ingested_mic_cluster';
         }
-        if (micSharedFor(stem)) {
-            fs.unlinkSync(file);
-            return 'skipped_mic_shared';
-        }
-        let doc = null;
-        try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
-        const vec = normalise(doc && doc.embedding);
-        if (vec) {
-            const store = load();
-            const self = store.self || { sources: [] };
-            self.sources = self.sources.filter((s) => s.stem !== stem);
-            self.sources.push({ stem, vec, seconds: typeof doc.seconds === 'number' ? doc.seconds : null });
-            store.self = withTotals(self);
-            save(store);
-        }
-        fs.unlinkSync(file);
-        return vec ? 'ingested' : 'unreadable';
+        if (!vec) return done('unreadable');
+        const self = store.self || { sources: [] };
+        self.sources = self.sources.filter((s) => s.stem !== stem);
+        self.sources.push({ stem, vec, seconds });
+        store.self = withTotals(self);
+        save(store);
+        return done(result);
     }
 
     // The server's mapping for one capture -> its contributions, replacing

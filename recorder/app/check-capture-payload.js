@@ -83,6 +83,8 @@ function build() {
     // The member's own print from an earlier call, taken in; one from a later
     // call still waiting in the recordings folder.
     write(`host-print-${EARLIER}.json`, { embedding: vector(3), seconds: 20 });
+    // A solo call, so the first print is taken (SAA-405 P6, the bootstrap).
+    write(`mic-split-${EARLIER}.json`, { version: 1, stem: EARLIER, own_print: false, member_label: 'S1', member_by: 'solo', split: { voices: [{ voiceIndex: 3, totalSeconds: 40 }], memberVoiceIndex: 3, solo: true }, lines: {} });
     vp.ingestHostPrint(EARLIER);
     const waiting = { embedding: vector(4), seconds: 20 };
     write(`host-print-${LATER}.json`, waiting);

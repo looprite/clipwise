@@ -77,6 +77,8 @@ function main() {
         const vp = prints.createVoicePrints({ supportDir: fx.support, outdir: fx.outdir, encrypt, decrypt });
         vp.enable(prints.STATEMENT_VERSION);
         fx.write(`host-print-${STEM1}.json`, { embedding: SELF });
+        // A solo call, so the first print is taken (SAA-405 P6, the bootstrap).
+        fx.write(`mic-split-${STEM1}.json`, { version: 1, stem: STEM1, own_print: false, member_label: 'S1', member_by: 'solo', split: { voices: [{ voiceIndex: 3, totalSeconds: 40 }], memberVoiceIndex: 3, solo: true }, lines: {} });
         vp.ingestHostPrint(STEM1);
         const mapping = { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_BOB }], them: null };
         const named = (stem, n) => {

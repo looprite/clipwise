@@ -68,6 +68,16 @@ function capture(fx, stem, { voices, guests = [], voiceNames = null }) {
     if (voiceNames) fx.write(`voice-names-${stem}.json`, { answered_at: 'x', voices: voiceNames });
 }
 const v = (voiceIndex, embedding, totalSeconds = 30) => ({ voiceIndex, totalSeconds, embedding, clipRanges: [] });
+// The files a call that gives the member's own print leaves (SAA-405 P6): the
+// host print, a solo mic split naming S1 from the print, and the mic-only file
+// with S1's embedding. All three carry the same vector, so the print is taken
+// in whichever source applies: the host print while there is no print yet, the
+// matched cluster once there is one.
+function ownPrintFiles(fx, stem, embedding) {
+    fx.write(`host-print-${stem}.json`, { model: 'm', modelRevision: 'r', seconds: 20, embedding });
+    fx.write(`mic-split-${stem}.json`, { version: 1, stem, own_print: true, member_label: 'S1', member_by: 'solo', split: { voices: [{ voiceIndex: 3, totalSeconds: 40 }], memberVoiceIndex: 3, solo: true }, lines: {} });
+    fx.write(`mic-diarize-${stem}.json`, { version: 1, clusters: [{ label: 'S1', totalSeconds: 40, status: 'kept', embedding }], segments: [], error: null });
+}
 
 function main() {
     let mod = null;
@@ -178,7 +188,7 @@ function main() {
     add('9. refused: a voice that matches the member\'s own print (0.55 or more), even with a person id', () => {
         const fx = fixture();
         const vp = on(fx);
-        fx.write(`host-print-${STEM1}.json`, { model: 'm', modelRevision: 'r', seconds: 20, embedding: SELF });
+        ownPrintFiles(fx, STEM1, SELF);
         vp.ingestHostPrint(STEM1);
         capture(fx, STEM2, { voices: [v(1, plus(SELF, vector(7, 0.1)))], guests: ['Ann Example'] });
         const r = vp.enrolFromMapping(STEM2, { voices: [{ voiceIndex: 1, personId: P_ANN }], them: null });
@@ -189,7 +199,7 @@ function main() {
         const fx = fixture();
         const vp = on(fx);
         firstCall(fx, vp, P_ANN);
-        fx.write(`host-print-${STEM1}.json`, { model: 'm', modelRevision: 'r', seconds: 20, embedding: SELF });
+        ownPrintFiles(fx, STEM1, SELF);
         vp.ingestHostPrint(STEM1);
         capture(fx, STEM2, { voices: [v(1, ANN)], guests: ['Ann Example'] });
         const r = vp.enrolFromMapping(STEM2, { voices: [{ voiceIndex: 1, personId: P_ANN }], them: null });
@@ -199,7 +209,7 @@ function main() {
         const fx = fixture();
         const vp = on(fx);
         const f = path.join(fx.outdir, `host-print-${STEM1}.json`);
-        fx.write(`host-print-${STEM1}.json`, { model: 'm', modelRevision: 'r', seconds: 20, embedding: SELF });
+        ownPrintFiles(fx, STEM1, SELF);
         const r = vp.ingestHostPrint(STEM1);
         const self = vp.load().self;
         return [r === 'ingested' && !fs.existsSync(f) && self && self.count === 1 && mod.cosine(self.embedding, SELF) > 0.9999, r];
@@ -208,7 +218,7 @@ function main() {
         const fx = fixture();
         const vp = open(fx);
         const f = path.join(fx.outdir, `host-print-${STEM1}.json`);
-        fx.write(`host-print-${STEM1}.json`, { model: 'm', modelRevision: 'r', seconds: 20, embedding: SELF });
+        ownPrintFiles(fx, STEM1, SELF);
         const r = vp.ingestHostPrint(STEM1);
         return [r === 'deleted_off' && !fs.existsSync(f) && !fs.existsSync(vp.profilesPath), r];
     });
@@ -246,7 +256,7 @@ function main() {
         const fx = fixture();
         const vp = on(fx);
         firstCall(fx, vp, P_ANN);
-        fx.write(`host-print-${STEM1}.json`, { embedding: SELF });
+        ownPrintFiles(fx, STEM1, SELF);
         vp.ingestHostPrint(STEM1);
         capture(fx, STEM1, { voices: [v(1, annCall(1))], guests: ['Ann Example'] });
         capture(fx, STEM2, { voices: [v(1, annCall(2))], guests: ['Ann Example'] });
@@ -281,7 +291,7 @@ function main() {
         const fx = fixture();
         const vp = on(fx);
         firstCall(fx, vp, P_ANN);
-        fx.write(`host-print-${STEM3}.json`, { embedding: SELF });
+        ownPrintFiles(fx, STEM3, SELF);
         vp.ingestHostPrint(STEM3);
         capture(fx, STEM1, { voices: [v(1, ANN)], guests: ['Ann Example'], voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }] });
         vp.enrolFromMapping(STEM1, { voices: [{ voiceIndex: 1, personId: P_ANN }], them: null });
@@ -323,10 +333,10 @@ function main() {
         const before = SRC.slice(Math.max(0, at - 300), at);
         return [at > 0 && before.includes('voicePrintsRemoveRecording(stem);') && (SRC.match(/removeCaptureFiles\(/g) || []).length === 1, `removeCaptureFiles calls: ${(SRC.match(/removeCaptureFiles\(/g) || []).length}`];
     });
-    add('24. main.js (text): a pipeline exit (code 0) and a recovery exit match before the drain; a send enrols from `people`', () => {
+    add('24. main.js (text): a pipeline exit (code 0) and a recovery exit match before the drain (through afterPipeline, the mic split first: SAA-405); a send enrols from `people`', () => {
         const exit = SRC.slice(SRC.indexOf("proc.once('exit', (code, signal) => {"), SRC.indexOf('// --- recovery (SAA-136)'));
-        return [/if \(code === 0\) \{\s*pipeline = null;[\s\S]{0,200}voicePrintsAfterPipeline\(stem\);/.test(exit)
-            && /for \(const recovered of queueRecoveredCaptures\(triggeredAtMs\)\) voicePrintsAfterPipeline\(recovered\);\s*drainUploadQueue\('recovery exit'\);/.test(SRC)
+        return [/if \(code === 0\) \{\s*pipeline = null;[\s\S]{0,400}afterPipeline\(stem\);/.test(exit)
+            && /for \(const recovered of queueRecoveredCaptures\(triggeredAtMs\)\) afterPipeline\(recovered\);\s*drainUploadQueue\('recovery exit'\);/.test(SRC)
             && /if \(reply\.people\) voicePrintsAfterSend\(stem, reply\.people\);/.test(SRC), ''];
     });
     add('25. build-app.sh (text): copies capture-payload.js, voice-prints.js, voice-match.js, voice-prints.html, voice-prints-page.js and voice-prints-preload.js into the bundle', () => {
@@ -562,7 +572,7 @@ function main() {
         const vp = on(fx);
         const f = path.join(fx.outdir, `host-print-${STEM1}.json`);
         sharedAnswer(fx, STEM1, true);
-        fx.write(`host-print-${STEM1}.json`, { model: 'm', modelRevision: 'r', seconds: 20, embedding: SELF });
+        ownPrintFiles(fx, STEM1, SELF);
         const r = vp.ingestHostPrint(STEM1);
         return [r === 'skipped_mic_shared' && !fs.existsSync(f) && vp.load().self === null, r];
     });
@@ -570,7 +580,7 @@ function main() {
         const fx = fixture();
         const vp = on(fx);
         sharedAnswer(fx, STEM1, false);
-        fx.write(`host-print-${STEM1}.json`, { model: 'm', modelRevision: 'r', seconds: 20, embedding: SELF });
+        ownPrintFiles(fx, STEM1, SELF);
         const r = vp.ingestHostPrint(STEM1);
         return [r === 'ingested' && vp.load().self && vp.load().self.count === 1, r];
     });
@@ -578,9 +588,9 @@ function main() {
         const fx = fixture();
         const vp = on(fx);
         const other = plus(SELF, vector(9, 0.2));
-        fx.write(`host-print-${STEM1}.json`, { embedding: vector(44) });
+        ownPrintFiles(fx, STEM1, vector(44));
         vp.ingestHostPrint(STEM1);
-        fx.write(`host-print-${STEM2}.json`, { embedding: other });
+        ownPrintFiles(fx, STEM2, other);
         vp.ingestHostPrint(STEM2);
         const before = vp.load().self.count;
         const removed = vp.removeSelfContribution(STEM1);
@@ -591,7 +601,7 @@ function main() {
     add('46. removing the only contribution leaves no own print; a second removal and an unknown call remove nothing', () => {
         const fx = fixture();
         const vp = on(fx);
-        fx.write(`host-print-${STEM1}.json`, { embedding: SELF });
+        ownPrintFiles(fx, STEM1, SELF);
         vp.ingestHostPrint(STEM1);
         const got = [vp.removeSelfContribution(STEM1), vp.removeSelfContribution(STEM1), vp.removeSelfContribution(STEM3)];
         return [JSON.stringify(got) === '[1,0,0]' && vp.load().self === null, JSON.stringify(got)];
@@ -624,7 +634,7 @@ function main() {
         capture(fx, STEM1, { voices: ids.map((_, i) => v(i + 1, vector(500 + i))), guests: ids.map((_, i) => `Person ${i + 1}`),
             voiceNames: ids.map((_, i) => ({ voiceIndex: i + 1, name: `Person ${i + 1}` })) });
         vp.enrolFromMapping(STEM1, { voices: ids.map((personId, i) => ({ voiceIndex: i + 1, personId })), them: null });
-        fx.write(`host-print-${STEM2}.json`, { embedding: SELF });
+        ownPrintFiles(fx, STEM2, SELF);
         vp.ingestHostPrint(STEM2);
         return { fx, vp, ids };
     };

@@ -286,6 +286,30 @@ const CASES = [
         const text = `${L.namingDecisionLine(STEM, true, 'all_named', [])}\n${GUEST} ${ADDRESS}`;
         return text.includes(GUEST) && text.includes(ADDRESS) && text.includes('@');
     }],
+    // SAA-405 P3: the mic split's line is counts, yes/no and fixed words only.
+    // Its decision carries scores against the print (0.6191, 0.7859) and a
+    // fixture name where a reason goes; neither may come out, and the line
+    // holds no decimal number at all.
+    ['SAA-405: the mic-split line holds counts, yes/no and fixed words only: no decimal number (no score), no name, a reason outside the fixed set is "other"', () => {
+        const L = require('./log-lines.js');
+        const decision = {
+            split: { voices: [{ voiceIndex: 4, totalSeconds: 118.6 }, { voiceIndex: 5, totalSeconds: 218.6 }], memberVoiceIndex: 5, solo: false },
+            scores: [{ voice: 4, seconds: 118.6, self: 0.0407 }, { voice: 5, seconds: 218.6, self: 0.7859 }],
+            counts: { clusters: 2, kept: 2, under_min: 0, bleed: 0, own_print: true, member: true, member_by: 'print', solo: false,
+                mic_lines: 123, member_lines: 51, other_lines: 15, unmarked: 57 },
+        };
+        const sent = L.micSplitLine(STEM, decision, true, null);
+        const odd = L.micSplitLine(STEM, { ...decision, counts: { ...decision.counts, member_by: GUEST } }, false, GUEST);
+        const lines = [sent, odd];
+        return lines.every((l) => !/\d\.\d/.test(l)) && [...NEEDLES, ADDRESS, '@'].every((n) => !lines.join('\n').includes(n))
+            && sent === `[clipwise-recorder] mic split ${STEM}: clusters=2 kept=2 under_min=0 bleed=0 own_print=yes member=yes member_by=print solo=false mic_lines=123 member_lines=51 other_lines=15 unmarked=57 sent=yes`
+            && odd.includes('member_by=other') && odd.endsWith('sent=no (other)');
+    }],
+    ['control: the same decimal test finds a score planted in a copy of the mic-split line', () => {
+        const L = require('./log-lines.js');
+        const line = L.micSplitLine(STEM, { counts: {} }, true, null);
+        return !/\d\.\d/.test(line) && /\d\.\d/.test(`${line} print_score=0.6191`);
+    }],
 ];
 let panelLog = null;
 
