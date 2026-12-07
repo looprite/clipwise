@@ -455,12 +455,6 @@ async function main(): Promise<void> {
     record((await mid(B, rec.a2.momentId)) === 200, "moment by id: the shared call's ordinary moment is readable by another member");
     record((await mid(B, rec.a3.momentId)) === 404, "moment by id: a personal call is never readable by another member, shared or not");
 
-    // ---- transcripts -------------------------------------------------------
-    const tr = async (who: Who, key: string) => (await http("GET", `/recordings/${rec[key].id}/transcript`, { token: who.token })).status;
-    record((await tr(A, "a1")) === 200 && (await tr(B, "a1")) === 404 && (await tr(C, "a1")) === 404, "transcript: a private call's transcript is 404 to everyone but its owner");
-    record((await tr(B, "a2")) === 200 && (await tr(C, "a2")) === 200, "transcript: a shared call's transcript is readable by other members and the admin");
-    record((await tr(B, "a3")) === 404 && (await tr(B, "a4")) === 404 && (await tr(A, "a4")) === 404, "transcript: a personal call is 404 to others, and a trashed call is 404 to everyone");
-
     // ---- recordings --------------------------------------------------------
     const listB = await http("GET", `/accounts/${acc}/recordings`, { token: B.token });
     const mineB = (listB.json?.recordings ?? []).filter((r: any) => String(r.title).startsWith(WORD)).map((r: any) => r.title.replace(`${WORD} `, ""));
@@ -519,7 +513,6 @@ async function main(): Promise<void> {
       const bad = "not-a-uuid";
       // Each route answers with its own not-found code for an id that names nothing.
       const probes: Array<[string, Reply, string]> = [
-        ["GET /recordings/:id/transcript", await http("GET", `/recordings/${bad}/transcript`, { token: A.token }), "recording_not_found"],
         ["GET /accounts/:accountId/recordings/:id", await http("GET", `/accounts/${acc}/recordings/${bad}`, { token: A.token }), "recording_not_found"],
         ["GET /accounts/:accountId/recordings/:id/attendees", await http("GET", `/accounts/${acc}/recordings/${bad}/attendees`, { token: A.token }), "recording_not_found"],
         ["GET /accounts/:accountId/moments/:id", await http("GET", `/accounts/${acc}/moments/${bad}`, { token: A.token }), "moment_not_found"],
@@ -733,22 +726,20 @@ async function main(): Promise<void> {
     {
       const probes: Array<[string, Reply]> = [
         ["GET /accounts/:accountId/recordings/not-a-uuid", await http("GET", `/accounts/${acc}/recordings/not-a-uuid`, { token: A.token })],
-        ["GET /recordings/not-a-uuid/transcript", await http("GET", `/recordings/not-a-uuid/transcript`, { token: A.token })],
-        ["GET /recordings/<the uppercase captureId>/transcript", await http("GET", `/recordings/${capX.captureId}/transcript`, { token: A.token })],
       ];
-      record(probes.every(([, r]) => r.status === 404 && r.json?.error === "recording_not_found"), "captures 11: a non-UUID id, and a captureId (a UUID, but not a recording's id), are 404 recording_not_found on GET", probes.map(([l, r]) => `${l}: ${r.status}`).join("; "));
+      // A captureId as a recording id: in the MCP section (get_transcript).
+      record(probes.every(([, r]) => r.status === 404 && r.json?.error === "recording_not_found"), "captures 11: a non-UUID recording id is 404 recording_not_found on GET", probes.map(([l, r]) => `${l}: ${r.status}`).join("; "));
     }
 
-    // 12. The owner reads the capture back; another member gets 404.
+    // 12. The owner reads the capture back; another member gets 404. Its
+    // transcript is read in the MCP section (get_transcript).
     {
       const own = await http("GET", `/accounts/${acc}/recordings/${xId}`, { token: A.token });
-      const ownTr = await http("GET", `/recordings/${xId}/transcript`, { token: A.token });
       const otherRec = await http("GET", `/accounts/${acc}/recordings/${xId}`, { token: B.token });
-      const otherTr = await http("GET", `/recordings/${xId}/transcript`, { token: B.token });
       record(
-        own.status === 200 && own.json?.recording?.slug === xRow.slug && ownTr.status === 200 && JSON.stringify(ownTr.json).includes(`hello ${WORD}`) && otherRec.status === 404 && otherTr.status === 404,
-        "captures 12: the owner reads the capture and its transcript back; another member gets 404 on both",
-        `owner ${own.status}/${ownTr.status}; other ${otherRec.status}/${otherTr.status}`,
+        own.status === 200 && own.json?.recording?.slug === xRow.slug && otherRec.status === 404,
+        "captures 12: the owner reads the capture back; another member gets 404",
+        `owner ${own.status}; other ${otherRec.status}`,
       );
     }
 
@@ -1987,6 +1978,32 @@ async function main(): Promise<void> {
     record(trB1.isError && trB1.text.includes("recording_not_found") && !trB1.text.includes("words a1"), "mcp get_transcript: a private call is 'not found' to another member, as a tool error");
     record(!trB2.isError && trB2.text.includes("words a2") && trB2.text.includes("last page") && trB2.text.includes("[#0 0:00]"), "mcp get_transcript: a shared call reads as numbered, timed lines and says it is the last page", trB2.text.slice(0, 200));
     record(!trA1.isError && trA1.text.includes("words a1"), "mcp get_transcript: the owner reads their own private call");
+    {
+      const nf = (r: { isError: boolean; text: string }) => r.isError && r.text.includes("recording_not_found");
+      const ok = (r: { isError: boolean; text: string }, words: string) => !r.isError && r.text.includes(words);
+      const trC1 = await call(C, "get_transcript", { recordingId: rec.a1.id });
+      const trC2 = await call(C, "get_transcript", { recordingId: rec.a2.id });
+      const trB3 = await call(B, "get_transcript", { recordingId: rec.a3.id });
+      const trB4 = await call(B, "get_transcript", { recordingId: rec.a4.id });
+      const trA4 = await call(A, "get_transcript", { recordingId: rec.a4.id });
+      record(nf(trC1), "mcp get_transcript: a private call is 'not found' to the admin too", trC1.text.slice(0, 120));
+      record(ok(trC2, "words a2"), "mcp get_transcript: a shared call is readable by the admin", trC2.text.slice(0, 120));
+      record(nf(trB3) && nf(trB4) && nf(trA4), "mcp get_transcript: a personal call is 'not found' to others, and a trashed call to everyone", [trB3, trB4, trA4].map((r) => r.text.slice(0, 40)).join(" / "));
+
+      // captures 11 and 12, read through get_transcript.
+      const xByCaptureId = await call(A, "get_transcript", { recordingId: capX.captureId });
+      record(nf(xByCaptureId), "captures 11: get_transcript with a captureId (a UUID, but not a recording's id) as recordingId is a tool error, recording_not_found", xByCaptureId.text.slice(0, 120));
+      const xOwn = await call(A, "get_transcript", { recordingId: xId });
+      const xOther = await call(B, "get_transcript", { recordingId: xId });
+      record(ok(xOwn, `hello ${WORD}`) && nf(xOther), "captures 12: the owner reads the capture's transcript through get_transcript; another member gets recording_not_found", `owner ${xOwn.isError ? xOwn.text.slice(0, 60) : "ok"}; other ${xOther.text.slice(0, 60)}`);
+
+      // SAA-405: GET /recordings/:id/transcript is removed (it returned the stored
+      // rows, without the mic naming). Control: the same token reads the same call
+      // through get_transcript.
+      const gone = await http("GET", `/recordings/${rec.a1.id}/transcript`, { token: A.token });
+      const goneCtl = await call(A, "get_transcript", { recordingId: rec.a1.id });
+      record(gone.status === 404 && ok(goneCtl, "words a1"), "removed route: GET /recordings/:id/transcript is 404 to the owner with a valid MCP token; get_transcript reads the same call", `route ${gone.status}; get_transcript ${goneCtl.isError ? goneCtl.text.slice(0, 60) : "ok"}`);
+    }
 
     // SAA-226: a long transcript comes back a page at a time, every segment exactly once.
     const SEGS = 120;
@@ -2631,9 +2648,8 @@ async function main(): Promise<void> {
     await pool.query(`delete from refresh_token_recoveries where presented_token_id like $1`, [`check-access-${tag}-%`]);
     const after = await http("GET", `/accounts/${acc}/moments?q=${WORD}&scope=all`, { token: B.token });
     const afterMe = await http("GET", "/accounts/me", { token: B.token });
-    const afterTr = await http("GET", `/recordings/${rec.a2.id}/transcript`, { token: B.token });
     const afterMcp = await rpc(B.token, "tools/list");
-    record(before.status === 200 && after.status === 401 && afterMe.status === 401 && afterTr.status === 401 && afterMcp.status === 401, "revocation: removing a member makes their still-valid token 401 on the very next call, on every route and on /mcp", `before ${before.status}; after ${after.status}/${afterMe.status}/${afterTr.status}/mcp ${afterMcp.status}`);
+    record(before.status === 200 && after.status === 401 && afterMe.status === 401 && afterMcp.status === 401, "revocation: removing a member makes their still-valid token 401 on the very next call, on every route and on /mcp", `before ${before.status}; after ${after.status}/${afterMe.status}/mcp ${afterMcp.status}`);
     {
       const p = capPayload();
       const r = await capPost(B, p);

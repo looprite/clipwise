@@ -17,7 +17,6 @@
 // response is sent; a read that finds nothing writes no line.
 
 export const ACCESS_ROUTES = [
-  "transcript", //          GET /recordings/:id/transcript
   "moment", //              GET /accounts/:accountId/moments/:id
   "moments.search", //      GET /accounts/:accountId/moments
   "capture.transcript", //  GET /captures/:captureId/transcript (the saved file)

@@ -22,14 +22,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq, inArray, like, sql } from "drizzle-orm";
 
+import type { AccessContext } from "../access/context.js";
 import { db, pool, schema } from "../db/index.js";
 import { CLIPWISE_SOURCE } from "../ingest/clipwise.js";
 import { TERMINAL_STATUS } from "./ready.js";
-import { errorHandler } from "../lib/http.js";
+import { errorHandler, HttpError } from "../lib/http.js";
 import { captureFiles, isTrashed, markerPath, readMarker, trashedStems, writeMarker } from "../lib/trash-marker.js";
 import { momentsRouter } from "../routes/moments.js";
 import { recordingsRouter } from "../routes/recordings.js";
-import { transcriptRouter } from "../routes/transcript.js";
+import { getTranscriptPage } from "../services/transcript.js";
 
 let failed = 0;
 function check(name: string, ok: boolean, detail = ""): void {
@@ -164,13 +165,13 @@ async function main(): Promise<void> {
 
   const app = express();
   app.use(express.json());
+  const ctx: AccessContext = { accountId: acc, memberId: member.id, role: "admin", authUserId: "check-trash", email: member.email, scope: [] };
   app.use((req, _res, next) => {
-    req.access = { accountId: acc, memberId: member.id, role: "admin", authUserId: "check-trash", email: member.email, scope: [] };
+    req.access = ctx;
     next();
   });
   app.use("/accounts/:accountId/recordings", recordingsRouter);
   app.use("/accounts/:accountId/moments", momentsRouter);
-  app.use("/", transcriptRouter);
   app.use(errorHandler);
   const server = app.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -184,6 +185,16 @@ async function main(): Promise<void> {
     (await get(`/accounts/${acc}/moments?semantic_q=nothing&limit=5`)).status;
   const indexIds = async (): Promise<string[]> =>
     ((await get(`/accounts/${acc}/moments?index=true&limit=50`)).body.recordings ?? []).map((r: any) => r.id);
+  // What get_transcript reads (services/transcript.ts), as a status.
+  const transcriptStatus = async (rowId: string): Promise<number> => {
+    try {
+      await getTranscriptPage(ctx, rowId, {});
+      return 200;
+    } catch (err) {
+      if (err instanceof HttpError) return err.status;
+      throw err;
+    }
+  };
   const setTrashed = async (rowId: string, at: Date | null): Promise<void> => {
     await db.update(schema.recordings).set({ trashedAt: at }).where(eq(schema.recordings.id, rowId));
   };
@@ -197,7 +208,7 @@ async function main(): Promise<void> {
     // ---- positive control: everything is found before anything is trashed --
     check("before trash: search finds a by its own term", (await search(A.term)).join() === A.rowId, String(await search(A.term)));
     check("before trash: the shared term finds all three", (await search(SHARED)).length === 3);
-    check("before trash: get_transcript finds a", (await get(`/recordings/${A.rowId}/transcript`)).status === 200);
+    check("before trash: get_transcript finds a", (await transcriptStatus(A.rowId)) === 200);
     check("before trash: a moment by id is found", (await get(`/accounts/${acc}/moments/${A.momentId}`)).status === 200);
     check("before trash: the index lists a", (await indexIds()).includes(A.rowId));
     check("before trash: the recording list and GET /:id find a",
@@ -212,7 +223,7 @@ async function main(): Promise<void> {
     await setTrashed(A.rowId, new Date());
     check("trash: search by a's own term finds nothing", (await search(A.term)).length === 0);
     check("trash: the shared term finds b and c but not a", (await search(SHARED)).sort().join() === [B.rowId, C.rowId].sort().join());
-    check("trash: get_transcript is a 404", (await get(`/recordings/${A.rowId}/transcript`)).status === 404);
+    check("trash: get_transcript is a 404", (await transcriptStatus(A.rowId)) === 404);
     check("trash: a moment by id is a 404", (await get(`/accounts/${acc}/moments/${A.momentId}`)).status === 404);
     check("trash: the index omits a and keeps b and c", !(await indexIds()).includes(A.rowId) && (await indexIds()).includes(B.rowId) && (await indexIds()).includes(C.rowId));
     check("trash: the recording list and GET /:id omit a",
@@ -224,7 +235,7 @@ async function main(): Promise<void> {
     await setTrashed(A.rowId, null);
     check("restore: search, transcript, moment, index and list all find a again",
       (await search(A.term)).join() === A.rowId &&
-        (await get(`/recordings/${A.rowId}/transcript`)).status === 200 &&
+        (await transcriptStatus(A.rowId)) === 200 &&
         (await get(`/accounts/${acc}/moments/${A.momentId}`)).status === 200 &&
         (await indexIds()).includes(A.rowId) &&
         (await get(`/accounts/${acc}/recordings/${A.rowId}`)).status === 200);

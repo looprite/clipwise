@@ -2,10 +2,9 @@
 // exactly one line, `access: member=<id> route=<name> …`, naming who read which
 // recordings, and nothing of the call (no text, no title, not the search words).
 //
-// The six read paths, through the real routers mounted as app.ts mounts them
+// The read paths, through the real routers mounted as app.ts mounts them
 // (behind a stand-in for the auth guards that sets the member's access context)
 // and the real MCP tool handlers:
-//   transcript          GET /recordings/:id/transcript
 //   moment              GET /accounts/:accountId/moments/:id
 //   moments.search      GET /accounts/:accountId/moments        (q, index, no match)
 //   capture.transcript  GET /captures/:captureId/transcript
@@ -35,7 +34,6 @@ import { TOOLS } from "../mcp/tools.js";
 import { captureScopeRouter } from "../routes/capture-scope.js";
 import { capturesPost } from "../routes/captures.js";
 import { momentsRouter } from "../routes/moments.js";
-import { transcriptRouter } from "../routes/transcript.js";
 
 // Every line written to stdout or stderr while the check runs, the check's own
 // PASS/FAIL lines excepted.
@@ -127,7 +125,6 @@ try {
     next();
   });
   app.use("/accounts/:accountId/moments", momentsRouter);
-  app.use("/", transcriptRouter);
   app.use("/", captureScopeRouter);
   app.use(errorHandler);
   server = app.listen(0, "127.0.0.1");
@@ -142,8 +139,6 @@ try {
   const one = (what: string, got: { access: string[] }, want: string, ok = true) =>
     check(`${what}: exactly one access line, and it is ${want}`, ok && got.access.length === 1 && got.access[0] === want, JSON.stringify(got.access));
 
-  const t = await during(() => get(`/recordings/${R}/transcript`));
-  one("GET /recordings/:id/transcript", t, `access: member=${M} route=transcript recording=${R}`, t.result.status === 200);
   const mo = await during(() => get(`/accounts/${fx!.accountId}/moments/${momentIds[0]}`));
   one("GET /accounts/:accountId/moments/:id", mo, `access: member=${M} route=moment recording=${R}`, mo.result.status === 200);
   const s = await during(() => get(`/accounts/${fx!.accountId}/moments?q=${encodeURIComponent(PHRASE)}&scope=all`));
@@ -181,11 +176,11 @@ try {
   globalThis.fetch = fetchBefore;
   one("MCP search_transcripts by meaning", msem, `access: member=${M} route=mcp.search_transcripts.semantic recordings=1 ids=${R}`);
 
-  const missing = await during(() => get(`/recordings/${randomUUID()}/transcript`));
+  const missing = await during(() => get(`/captures/${randomUUID()}/transcript`));
   check("a read that finds nothing (404) writes no access line", missing.result.status === 404 && missing.access.length === 0, JSON.stringify({ status: missing.result.status, access: missing.access }));
 
   // ---- nothing of the call in any line ----
-  const responses = [t.result.text, mo.result.text, s.result.text, cap.result.text, String(ms.result), String(mt.result), String(mst.result), String(msem.result)];
+  const responses = [mo.result.text, s.result.text, cap.result.text, String(ms.result), String(mt.result), String(mst.result), String(msem.result)];
   check("control: the phrase is in what every read returned", responses.every((r) => r.includes(PHRASE)), responses.map((r) => r.includes(PHRASE)).join(","));
   const leaked = written.filter((l) => l.includes(PHRASE) || l.includes("marigold"));
   check("the phrase is in no line written during the run (access lines and every other)", leaked.length === 0, leaked.slice(0, 3).join(" / "));

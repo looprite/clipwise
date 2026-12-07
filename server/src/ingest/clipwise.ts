@@ -289,10 +289,9 @@ export async function ingestTranscript(
     : `clipwise-capture-${slugify(basename(transcriptPath))}`;
 
   // SAA-78-style fidelity numbers taken from the source (the JSON on
-  // disk), before any DB write. Same counting rule the /transcript
-  // endpoint applies (routes/transcript.ts:60): one segment = one turn,
-  // sum of segment.text.length as bodyChars. Compared against the
-  // post-insert DB counts below.
+  // disk), before any DB write. One segment = one turn, and the sum of
+  // segment.text.length as bodyChars. Compared against the post-insert
+  // DB counts below.
   // Counted over the segments actually being inserted. Counting the whole
   // transcript here would make every deliberate exclusion look like lossy
   // ingest and trip the fidelity check below on a legitimate partial capture.

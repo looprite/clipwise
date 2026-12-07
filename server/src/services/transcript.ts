@@ -12,28 +12,10 @@ import { applyMicSplit } from "../lib/mic-naming.js";
 import { readTranscript } from "../lib/transcript-read.js";
 import { pageTranscript, type Page, type PageRequest } from "./transcript-page.js";
 
-export async function getTranscriptFor(ctx: AccessContext, recordingId: string) {
-  const [recording] = await db
-    .select({ id: schema.recordings.id })
-    .from(schema.recordings)
-    .where(
-      and(
-        eq(schema.recordings.id, recordingId),
-        isNull(schema.recordings.trashedAt),
-        recordingVisibleTo(ctx),
-      ),
-    );
-  if (!recording) throw new HttpError(404, "recording_not_found");
-  // The stored rows as before: order_index, read for the mic split, is not part
-  // of this route's answer.
-  const read = await readTranscript(recordingId);
-  return { ...read, segments: read.segments.map(({ orderIndex: _orderIndex, ...s }) => s) };
-}
-
 // One page of a recording's transcript as text (SAA-226), with what a reader
-// needs to cite it: title, date, length. Same visibility and the same 404 as
-// getTranscriptFor. The host's name is worked out the way the saved transcript
-// file does it (the recording's host attendee), for the `me` speaker.
+// needs to cite it: title, date, length. The host's name is worked out the way
+// the saved transcript file does it (the recording's host attendee), for the
+// `me` speaker.
 export async function getTranscriptPage(
   ctx: AccessContext,
   recordingId: string,

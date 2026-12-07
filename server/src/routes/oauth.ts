@@ -1,5 +1,5 @@
 // Connects a Google Calendar account (SAA-115 step 1). Mounted at `/` in
-// index.ts, like transcriptRouter — its paths are fully qualified, not
+// index.ts, like captureScopeRouter — its paths are fully qualified, not
 // nested under /accounts/:accountId.
 
 import type { Request } from "express";

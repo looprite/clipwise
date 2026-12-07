@@ -42,7 +42,6 @@ import { oauthRouter } from "./routes/oauth.js";
 import { demoRouter } from "./routes/demo.js";
 import { peopleRouter } from "./routes/people.js";
 import { recordingsRouter } from "./routes/recordings.js";
-import { transcriptRouter } from "./routes/transcript.js";
 
 export type Mount = { prefix: string; router: Router };
 
@@ -154,7 +153,6 @@ export async function buildApp(): Promise<{ app: Express; mounts: Mount[] }> {
   mount("/accounts/:accountId/recordings", [requireMemberOrCaptureWrites, sameAccountOnly], recordingsRouter);
   mount("/accounts/:accountId/moments", [requireMemberOrCaptureWrites, sameAccountOnly], momentsRouter);
   mount("/accounts", [requireMember], accountsRouter);
-  mount("/", [], transcriptRouter);
   mount("/", [], captureScopeRouter);
   mount("/", [], oauthRouter);
   mount("/", [], demoRouter);

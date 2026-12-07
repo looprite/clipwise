@@ -21,15 +21,13 @@
 // Everything it wrote goes with its throwaway account at the end.
 
 import { randomUUID } from "node:crypto";
-import type { AddressInfo } from "node:net";
 import { eq } from "drizzle-orm";
-import express, { type NextFunction, type Request, type Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 import type { AccessContext } from "../access/context.js";
 import { capturesPost } from "../routes/captures.js";
-import { transcriptRouter } from "../routes/transcript.js";
 import { CallTextKeyError, isEncryptedCallText } from "../lib/call-text.js";
-import { errorHandler } from "../lib/http.js";
 import { readTranscript } from "../lib/transcript-read.js";
+import { TOOLS, toolErrorText } from "../mcp/tools.js";
 import { getMoment } from "../services/search-moments.js";
 import { getTranscriptPage } from "../services/transcript.js";
 import { dropAccount, endPool, makeAccount, refuseUnlessScratch, type Fixture } from "../extract/fixtures-for-checks.js";
@@ -249,31 +247,26 @@ try {
     tapped.push(String(chunk));
     return true;
   };
-  const app = express();
-  app.use((req, _res, next) => {
-    req.access = ctx;
-    next();
-  });
-  app.use("/", transcriptRouter);
-  app.use(errorHandler);
-  const server = app.listen(0, "127.0.0.1");
-  await new Promise((r) => server.once("listening", r));
-  let status = 0;
-  let respBody = "";
+  // Through get_transcript as mcp/server.ts runs it: run, and on a throw the
+  // reply is toolErrorText(err).
+  let refused = false;
+  let toolReply = "";
   process.stdout.write = tap as typeof process.stdout.write;
   process.stderr.write = tap as typeof process.stderr.write;
   try {
-    const r = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/recordings/${prid}/transcript`);
-    status = r.status;
-    respBody = await r.text();
+    try {
+      toolReply = await TOOLS.find((t) => t.name === "get_transcript")!.run(ctx, { recordingId: prid });
+    } catch (err) {
+      refused = true;
+      toolReply = toolErrorText(err);
+    }
     await new Promise((r2) => setImmediate(r2));
   } finally {
     process.stdout.write = realOut;
     process.stderr.write = realErr;
-    await new Promise((r) => server.close(r));
   }
-  check("strict: GET /recordings/:id/transcript answers 500 for it", status === 500, `status ${status}`);
-  check("strict: the response body holds none of the plain text", !respBody.includes(PLAIN) && !respBody.includes("walrus"), respBody.slice(0, 120));
+  check("strict: get_transcript refuses it as internal_error", refused && toolReply === "internal_error", toolReply.slice(0, 120));
+  check("strict: the tool's reply holds none of the plain text", !toolReply.includes(PLAIN) && !toolReply.includes("walrus"), toolReply.slice(0, 120));
   const logged = tapped.join("");
   check("strict: nothing written to stdout or stderr holds the plain text", !logged.includes(PLAIN) && !logged.includes("walrus"));
   check("strict: no access line is written for the refused read", !logged.includes("access: "), logged.split("\n").filter((l) => l.startsWith("access: ")).join(" / "));
