@@ -221,8 +221,9 @@ FAIL line, from a fresh detached worktree at the release commit:
 - `check-test-identity.sh` first: no check names the installed app's identity.
 - Under plain `node`: `check-autostop`, `check-calendar-prefill`, `check-capture-files`,
   `check-capture-payload`, `check-consent`, `check-day-logs`, `check-filevault`, `check-log-lines`,
-  `check-meetings`, `check-naming-decision`, `check-prompt-flow`, `check-silence-reminder`,
-  `check-start-gate`, `check-update-gate`, `check-voice-match`, `check-voice-prints`.
+  `check-meetings`, `check-mic-split`, `check-naming-decision`, `check-prompt-flow`,
+  `check-silence-reminder`, `check-start-gate`, `check-update-gate`, `check-voice-match`,
+  `check-voice-prints`.
 - `check-silence-reminder` runs with no `CLIPWISE_REPLAY_DIR`: its 4 REPLAY cases each print
   `REPLAY SKIPPED (no CLIPWISE_REPLAY_DIR)` and are counted as skipped, never as passed.
 - `check-detect-answer` under Electron's Node (`ELECTRON_RUN_AS_NODE=1`) and under plain `node`.
@@ -230,8 +231,11 @@ FAIL line, from a fresh detached worktree at the release commit:
   in the block as known and not run.
 - `check-identity-window` and `check-prompt-panel`, each under its own app name.
 - The server checks that cover the pipeline files the app ships, under Node 22 with `DATABASE_URL`
-  unset: `check-assign-voice` and `check-early-sidecar`. `check-trash` and `check-access` write to
-  a database and are not run.
+  unset: `check-assign-voice`, `check-early-sidecar` and `check-mic-only` (capture-cli.ts's
+  `runMicOnly`). `check-trash` and `check-access` write to a database and are not run.
+- `diarize --check-mic-split`, against the diarize binary step 5 builds in the worktree with
+  build-app.sh's own command (`swift build -c release`), so the binary checked is the one step 7
+  bundles. It needs no models or audio.
 - After the build: `check-release-zip.sh`, in step 7.
 
 A release is a GitHub Release whose tag is `v<version>`, holding three files from
