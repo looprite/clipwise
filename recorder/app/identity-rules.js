@@ -597,6 +597,42 @@ function voiceRows(namingData, diarize, shown = 2) {
 function voiceOptions(field) {
     return [...field.chips.filter((c) => c.name).map((c) => c.name), LEAVE_UNNAMED, ADD_SOMEONE];
 }
+
+// The room's voices in the naming window (SAA-405 P5 R3, decided 12-08):
+// "In the room", heard on the member's mic (micVoicesForPage's list). Ordered
+// as the call's rows are (longest talk first, then voiceIndex) and labelled
+// "Room voice k", numbered within the group in that order, never "Voice N",
+// which is the call's. Each row keeps its own clips and up to two lines.
+// -> { rows, hidden, all }, as voiceRows.
+function roomRows(micVoices, shown = 2) {
+    const all = (Array.isArray(micVoices) ? micVoices : [])
+        .filter((v) => v && Number.isInteger(v.voiceIndex) && v.heard === 'mic')
+        .map((v) => ({
+            voiceIndex: v.voiceIndex,
+            clipPaths: (Array.isArray(v.clipPaths) ? v.clipPaths : []).filter((p) => typeof p === 'string'),
+            lines: (Array.isArray(v.lines) ? v.lines : []).filter((l) => l && typeof l.text === 'string' && l.text.trim()).slice(0, 2),
+            seconds: Number(v.seconds) || 0,
+            talk: talkTime(v.seconds),
+        }))
+        .sort((a, b) => b.seconds - a.seconds || a.voiceIndex - b.voiceIndex)
+        .map((r, k) => ({ ...r, label: `Room voice ${k + 1}` }));
+    const n = Math.max(0, shown);
+    return { rows: all.slice(0, n), hidden: Math.max(0, all.length - n), all };
+}
+// A room voice is named with a name only (decided 12-08, D1 B): a name already
+// on a chip, or one typed under "Someone else…", which is never added to the
+// field: no chip, no guest, no person. The server keeps it as a name on the mic
+// voice (mic_voice_names, SAA-405 P4).
+const ROOM_SOMEONE = 'Someone else…';
+function roomOptions(field) {
+    return [...field.chips.filter((c) => c.name).map((c) => c.name), LEAVE_UNNAMED, ROOM_SOMEONE];
+}
+// A typed room name, or null for one that can't be kept (empty, or with an @:
+// an address is never a name, SAA-221).
+function roomTypedName(text) {
+    const name = peopleName.normalizeName(String(text || ''));
+    return name && !hasAt(name) ? name : null;
+}
 // voiceIndex -> name | null. A name chosen for one voice moves off any other
 // voice that had it (SAA-195): no two voices share a name.
 function chooseVoice(choices, voiceIndex, name) {
@@ -732,6 +768,10 @@ return {
     showVoicesPart,
     voiceRows,
     voiceOptions,
+    roomRows,
+    ROOM_SOMEONE,
+    roomOptions,
+    roomTypedName,
     chooseVoice,
     suggestionsForPage,
     applySuggestion,

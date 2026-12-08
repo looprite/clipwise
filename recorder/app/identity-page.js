@@ -76,6 +76,10 @@ let voicesMessage = null;      // why there will be none
 let voicesExpanded = false;
 let addingFor = null;          // { voiceIndex, text } while "Add someone…" is open on a row
 let savedVoiceNames = [];      // names a rename starts from (voice-names-<stem>.json)
+let micVoices = [];            // the room's voices (SAA-405 P5 R3), from identity:voices
+let roomExpanded = false;
+let typingFor = null;          // { voiceIndex, text } while "Someone else…" is open on a room row
+const roomTyped = new Set();   // names typed for room voices: names only, never chips
 const choices = new Map();     // voiceIndex -> name | null
 let saving = false;
 let printsOff = false;         // voice prints are off (identity:init); unknown counts as on
@@ -294,39 +298,70 @@ function voicesReady() {
 function groupCall() {
   return field.chips.filter((c) => c.name).length >= 2 || !!field.large;
 }
+// The room's voices to name (SAA-405 P5 R3): sent with the call's, and shown
+// whether or not the call has voices to name.
+function roomReady() {
+  return !!voices && micVoices.length > 0;
+}
 function validVoiceNames() {
-  return new Set([...field.chips.filter((c) => c.name).map((c) => c.name), ...savedVoiceNames]);
+  return new Set([...field.chips.filter((c) => c.name).map((c) => c.name), ...savedVoiceNames, ...roomTyped]);
 }
 function renderVoices() {
   const part = $('voices-part');
   const finding = $('voices-finding');
   const rowsBox = $('voice-rows');
   const links = $('voices-links');
+  const roomGroup = $('room-group');
+  const roomBox = $('room-rows');
+  const roomLinks = $('room-links');
   rowsBox.innerHTML = '';
   links.innerHTML = '';
+  roomBox.innerHTML = '';
+  roomLinks.innerHTML = '';
   const ready = voicesReady();
-  part.hidden = !(ready || groupCall());
+  const room = roomReady();
+  part.hidden = !(ready || room || groupCall());
   $('prints-nudge').hidden = !printsOff;
-  if (!ready) {
+  roomGroup.hidden = !room;
+  // The section's label covers both groups: "Voices" with the room's beside
+  // the call's, "Voices on the call" as before when there are none. "On the
+  // call" is named only beside "In the room": a call with no room voices looks
+  // as it did.
+  $('voices-label').textContent = room ? 'Voices' : 'Voices on the call';
+  $('call-group').hidden = !ready;
+  $('call-head').hidden = !(ready && room);
+  if (!ready && !room) {
     finding.hidden = false;
     finding.textContent = voicesMessage
       || (voices ? 'Only one other voice on this call — nothing to name.' : FINDING_VOICES);
     return;
   }
   finding.hidden = true;
-  // A chosen name that is no longer on a chip (and was not saved before) is
-  // unnamed again.
+  // A chosen name that is no longer on a chip (and was not saved before, or
+  // typed for a room voice) is unnamed again.
   const valid = validVoiceNames();
   for (const [i, name] of choices) if (name && !valid.has(name)) choices.set(i, null);
-  const { rows, hidden } = ia.voiceRows(voices.namingData, voices.diarize, voicesExpanded ? Infinity : 2);
-  for (const row of rows) rowsBox.appendChild(voiceRow(row));
-  if (hidden > 0) {
-    const more = el('button', { type: 'button', id: 'voices-more', className: 'link', text: hidden === 1 ? '+1 more voice — show' : `+${hidden} more voices — show` });
-    more.addEventListener('click', () => { voicesExpanded = true; render(); });
-    links.appendChild(more);
+  if (room) {
+    const r = ia.roomRows(micVoices, roomExpanded ? Infinity : 2);
+    for (const row of r.rows) roomBox.appendChild(roomRow(row));
+    if (r.hidden > 0) {
+      const more = el('button', { type: 'button', id: 'room-more', className: 'link', text: r.hidden === 1 ? '+1 more room voice — show' : `+${r.hidden} more room voices — show` });
+      more.addEventListener('click', () => { roomExpanded = true; render(); });
+      roomLinks.appendChild(more);
+    }
   }
+  if (ready) {
+    const { rows, hidden } = ia.voiceRows(voices.namingData, voices.diarize, voicesExpanded ? Infinity : 2);
+    for (const row of rows) rowsBox.appendChild(voiceRow(row));
+    if (hidden > 0) {
+      const more = el('button', { type: 'button', id: 'voices-more', className: 'link', text: hidden === 1 ? '+1 more voice — show' : `+${hidden} more voices — show` });
+      more.addEventListener('click', () => { voicesExpanded = true; render(); });
+      links.appendChild(more);
+    }
+  }
+  // Both groups: every choice, the room's included.
   const leave = el('button', { type: 'button', id: 'leave-all', className: 'link', text: 'Leave all unnamed' });
-  leave.addEventListener('click', () => { for (const k of choices.keys()) choices.set(k, null); addingFor = null; render(); });
+  leave.addEventListener('click', () => { for (const k of choices.keys()) choices.set(k, null); addingFor = null; typingFor = null; render(); });
   links.appendChild(leave);
 }
 
@@ -427,6 +462,73 @@ function voiceRow(row) {
   }
   return node;
 }
+// A room voice's row (SAA-405 P5 R3): its clips, "Room voice k", its talk time,
+// a name from the chips or typed under "Someone else…" (a name only: never a
+// chip, a guest or a person, decided 12-08), and up to two of its lines.
+const SOMEONE_VALUE = '__someone__';
+function roomRow(row) {
+  const idx = row.voiceIndex;
+  const node = el('div', { className: 'voice-row room-row', dataset: { roomVoice: String(idx) } });
+  const top = el('div', { className: 'top' });
+  if (row.clipPaths.length > 0) {
+    const play = el('button', { type: 'button', className: 'play', text: '▶', title: 'Play a clip' });
+    play.addEventListener('click', () => playClip(idx, row.clipPaths));
+    top.appendChild(play);
+  }
+  top.appendChild(el('span', { className: 'label', text: row.label }));
+  top.appendChild(el('span', { className: 'talk', text: row.talk }));
+  const select = el('select');
+  const current = choices.get(idx) || null;
+  const names = ia.roomOptions(field).filter((o) => o !== ia.LEAVE_UNNAMED && o !== ia.ROOM_SOMEONE);
+  if (current && !names.includes(current)) names.push(current);
+  for (const name of names) select.appendChild(el('option', { value: name, text: name }));
+  select.appendChild(el('option', { value: '', text: ia.LEAVE_UNNAMED }));
+  select.appendChild(el('option', { value: SOMEONE_VALUE, text: ia.ROOM_SOMEONE }));
+  select.value = typingFor && typingFor.voiceIndex === idx ? SOMEONE_VALUE : (current || '');
+  select.addEventListener('change', () => {
+    if (select.value === SOMEONE_VALUE) {
+      typingFor = { voiceIndex: idx, text: '' };
+    } else {
+      if (typingFor && typingFor.voiceIndex === idx) typingFor = null;
+      ia.chooseVoice(choices, idx, select.value || null);
+    }
+    render();
+  });
+  top.appendChild(select);
+  node.appendChild(top);
+  if (row.clipPaths.length === 0) node.appendChild(el('div', { className: 'no-clip', text: 'No clear clip for this voice' }));
+  for (const line of row.lines) node.appendChild(el('div', { className: 'quote', text: '“' + shortLine(line.text) + '”' }));
+  if (typingFor && typingFor.voiceIndex === idx) {
+    const box = el('input', { type: 'text', spellcheck: false, placeholder: 'Their name', value: typingFor.text || '' });
+    box.addEventListener('input', () => { typingFor.text = box.value; hint(''); updateAtBlock(); });
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); typingFor = null; render(); return; }
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      e.stopPropagation();
+      nameRoomVoiceTyped();
+    });
+    node.appendChild(el('div', { className: 'add' }, [box]));
+    setTimeout(() => box.focus(), 0);
+  }
+  return node;
+}
+// The name typed under "Someone else…", on its room voice only. -> false when
+// it can't be kept (an @), and Save waits.
+function nameRoomVoiceTyped() {
+  if (!typingFor) return true;
+  const text = typingFor.text || '';
+  if (!text.trim()) { typingFor = null; render(); return true; }
+  if (ia.saveBlocked([text])) { updateAtBlock(); return false; }
+  const name = ia.roomTypedName(text);
+  if (!name) { updateAtBlock(); return false; }
+  const idx = typingFor.voiceIndex;
+  typingFor = null;
+  roomTyped.add(name);
+  ia.chooseVoice(choices, idx, name);
+  render();
+  return true;
+}
 async function addSomeoneForVoice() {
   if (!addingFor) return true;
   const text = addingFor.text || '';
@@ -445,7 +547,7 @@ async function addSomeoneForVoice() {
 
 // Any text that would carry an @ blocks Save (SAA-221).
 function updateAtBlock() {
-  const texts = [input.value, addressBox ? addressBox.text : '', addingFor ? addingFor.text : ''];
+  const texts = [input.value, addressBox ? addressBox.text : '', addingFor ? addingFor.text : '', typingFor ? typingFor.text : ''];
   const blocked = ia.saveBlocked(texts);
   $('save').disabled = blocked || !field;
   $('at-hint').textContent = blocked ? REFUSED.at : '';
@@ -545,8 +647,10 @@ ipcRenderer.on('identity:calendar', (_event, prefill) => applyCalendar(prefill))
 ipcRenderer.on('identity:voices', (_event, payload) => {
   if (!payload || !payload.namingData) return;
   voices = { namingData: payload.namingData, diarize: payload.diarize || { voices: [] } };
+  // The room's voices (SAA-405 P5 R3): only those marked heard on the mic.
+  micVoices = (Array.isArray(payload.micVoices) ? payload.micVoices : []).filter((v) => v && Number.isInteger(v.voiceIndex) && v.heard === 'mic');
   voicesMessage = null;
-  for (const v of voices.namingData.voices || []) {
+  for (const v of [...(voices.namingData.voices || []), ...micVoices]) {
     if (!choices.has(v.voiceIndex)) choices.set(v.voiceIndex, null);
   }
   applySavedVoiceNames();
@@ -587,9 +691,13 @@ function applySavedVoiceNames() {
 }
 
 // --- Save, Skip -----------------------------------------------------------
+// Every voice on screen, the call's and the room's, each with its name or null
+// (left unnamed): a room voice saved null is answered, and leaves the tray's
+// list (identity-answer.js roomSettled).
 function voicesForSave() {
-  if (!voicesReady()) return [];
-  return voices.namingData.voices.map((v) => v.voiceIndex).sort((a, b) => a - b)
+  const call = voicesReady() ? voices.namingData.voices.map((v) => v.voiceIndex) : [];
+  const room = roomReady() ? micVoices.map((v) => v.voiceIndex) : [];
+  return [...call, ...room].sort((a, b) => a - b)
     .map((voiceIndex) => ({ voiceIndex, name: choices.get(voiceIndex) || null }));
 }
 async function save() {
@@ -598,6 +706,7 @@ async function save() {
   if (input.value.trim() && !(await addTypedText(input.value))) return;
   if (addressBox && !(await nameAddressTyped())) return;
   if (addingFor && !(await addSomeoneForVoice())) return;
+  if (typingFor && !nameRoomVoiceTyped()) return;
   saving = true;
   ipcRenderer.send('identity:submit', {
     token,

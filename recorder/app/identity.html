@@ -157,6 +157,11 @@
     border: 1px solid var(--field-border); border-radius: 5px; background: var(--field-bg); user-select: text; }
   #voices-links { display: flex; gap: 10px; font-size: 12px; }
   #voices-links:empty { display: none; }
+  /* SAA-405 P5 R3: the room's voices and the call's, in two groups. */
+  #room-group[hidden], #call-group[hidden], #call-head[hidden] { display: none; }
+  .group-head { color: var(--muted); font-size: 11px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em; margin: 4px 0 2px; }
+  #room-links { display: flex; gap: 10px; font-size: 12px; margin-bottom: 4px; }
+  #room-links:empty { display: none; }
 
   #actions { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
   #recorded-by { flex: 1 1 auto; color: var(--muted); font-size: 11px;
@@ -195,10 +200,18 @@
   </div>
 
   <div class="section" id="voices-part" hidden>
-    <span class="section-label">Voices on the call</span>
+    <span class="section-label" id="voices-label">Voices on the call</span>
     <p class="note" id="prints-nudge" hidden>Voice recognition is off. <button type="button" class="link" id="prints-nudge-open">Recognize voices…</button></p>
     <div id="voices-finding">Finding voices… You can save now; Clipwise will ask you to name them from the menu bar.</div>
-    <div id="voice-rows"></div>
+    <div id="room-group" hidden>
+      <div class="group-head">In the room</div>
+      <div id="room-rows"></div>
+      <div id="room-links"></div>
+    </div>
+    <div id="call-group">
+      <div class="group-head" id="call-head" hidden>On the call</div>
+      <div id="voice-rows"></div>
+    </div>
     <div id="voices-links"></div>
   </div>
   </div>

@@ -552,6 +552,19 @@ function run() {
             JSON.stringify(byId[3] && byId[3].lines[0]));
     }
 
+    {
+        // R3: the room's rows, ordered as the call's (longest talk first) and
+        // numbered within the group in that order; at most two lines each.
+        const r = rules.roomRows([
+            { voiceIndex: 3, heard: 'mic', clipPaths: ['/c/a.wav'], seconds: 20, lines: [{ text: 'one' }, { text: 'two' }, { text: 'three' }] },
+            { voiceIndex: 4, heard: 'mic', clipPaths: [], seconds: 40, lines: [{ text: 'only' }] },
+            { voiceIndex: 9, heard: 'call', clipPaths: [], seconds: 99, lines: [] },
+        ], 2);
+        const got = r.rows.map((x) => [x.voiceIndex, x.label, x.lines.length]);
+        check('E8 room rows: longest talk first, "Room voice k" numbered within the group, never the voiceIndex; two lines at most; only voices heard on the mic',
+            JSON.stringify(got) === '[[4,"Room voice 1",1],[3,"Room voice 2",2]]' && r.hidden === 0 && r.all.length === 2, JSON.stringify(got));
+    }
+
     // ---- F. The room's voices in the waits, the decision and the tray (R2c) ----
     const wait = require('./voice-naming-wait.js');
     const nd = require('./naming-decision.js');

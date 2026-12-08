@@ -85,6 +85,11 @@
 //   #large-chip, #show-large, #large-suggestions button
 //   #voices-part, .voice-row[data-voice] (select, .talk, .play, .no-clip),
 //   #voices-more ("+N more voices — show"), #leave-all
+//   #voices-label              "Voices on the call", or "Voices" beside the room's
+//   #room-group (.group-head "In the room"), #room-rows .voice-row[data-room-voice]
+//                              (.label "Room voice k", .quote ×2, select with
+//                              "Someone else…" and its .add input), #room-more;
+//                              #call-group, #call-head "On the call" (SAA-405 P5 R3)
 //   #prints-nudge, #prints-nudge-open   "Recognize voices…", while prints
 //                              are off
 //   #voices-finding            FINDING until the voices are ready, or the
@@ -230,6 +235,53 @@ const FIXTURES = [
         drive: [{ type: 'Christopher Vanderberg' }, { type: 'Evangeline Castellano' }, { type: 'Fitzgerald Okonkwo-Hale' }],
         expectGuests: [{ name: 'Alexandra Montgomery' }, { name: 'Bartholomew Ashworth' }, { name: 'Dominique Fairweather' }, { name: 'Christopher Vanderberg' }, { name: 'Evangeline Castellano' }, { name: 'Fitzgerald Okonkwo-Hale' }],
         expectVoiceNames: [{ voiceIndex: 1, name: null }, { voiceIndex: 2, name: null }],
+    },
+    // SAA-405 P5 R3: the room's voices beside the call's. Three room voices, no
+    // member: two rows and "+1 more room voice — show"; Room voice 2 named by
+    // "Someone else…", which stays a name only.
+    {
+        name: 'roomGroup',
+        preview: { matched: true, title: 'Studio review', named: ['Ann Example', 'Bob Sample'], unnamed: [] },
+        voices: 'ready', talk: [1080, 660],
+        room: {
+            voices: [
+                { voiceIndex: 3, label: 'S1', seconds: 300, lines: [['a short one', 2], ['the longest line from the first room voice', 9], ['a middle line from the first', 5]] },
+                { voiceIndex: 4, label: 'S2', seconds: 120, lines: [['second voice speaking at length here', 7], ['second voice again', 4], ['brief', 1]] },
+                { voiceIndex: 5, label: 'S3', seconds: 60, lines: [['third voice', 3]] },
+            ],
+            expectCall: true,
+            expectLabels: ['Room voice 1', 'Room voice 2'],
+            expectQuotes: [['“the longest line from the first room voice”', '“a middle line from the first”'], ['“second voice speaking at length here”', '“second voice again”']],
+            expectMore: '+1 more room voice — show',
+            drive: [{ room: 4, type: 'Gale Roomer' }],
+        },
+        drive: [{ voice: 1, choose: 'Ann Example' }],
+        // Both groups are longer than the 600 ceiling: #middle scrolls (SAA-283),
+        // and the last call row, below the room's, scrolls into view.
+        tall: true, expandVoices: 2,
+        expectGuests: [{ name: 'Ann Example' }, { name: 'Bob Sample' }],
+        expectVoiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: null }, { voiceIndex: 3, name: null }, { voiceIndex: 4, name: 'Gale Roomer' }, { voiceIndex: 5, name: null }],
+    },
+    // SAA-405 P5 R3: a 1:1 call with room voices and no member: the room's group
+    // only, no stop message; a room voice named, then "Leave all unnamed".
+    {
+        name: 'roomOnly',
+        preview: { matched: true, title: 'Ann / Jon', named: ['Ann Example'], unnamed: [] },
+        voices: 'none', pipelineDone: true,
+        room: {
+            voices: [
+                { voiceIndex: 2, label: 'S1', seconds: 200, lines: [['room one says this', 4], ['and then a longer thought from room one', 8]] },
+                { voiceIndex: 3, label: 'S2', seconds: 90, lines: [['room two', 2], ['room two again, a bit longer', 5]] },
+            ],
+            expectCall: false,
+            expectLabels: ['Room voice 1', 'Room voice 2'],
+            expectQuotes: [['“and then a longer thought from room one”', '“room one says this”'], ['“room two again, a bit longer”', '“room two”']],
+            leaveAll: { room: 2, choose: 'Ann Example' },
+            drive: [],
+        },
+        drive: [],
+        expectGuests: [{ name: 'Ann Example' }],
+        expectVoiceNames: [{ voiceIndex: 2, name: null }, { voiceIndex: 3, name: null }],
     },
     {
         name: 'twoPerson',
@@ -964,6 +1016,36 @@ function writeVoices(outdir, talk, { plant = false, noClip = [], vecs = null } =
     fs.writeFileSync(path.join(outdir, `voices-${STEM}.json`), JSON.stringify({ voices, ...emb }));
     writeNoMicSplit(outdir);
 }
+// The room's voices (SAA-405 P5 R3), as a pipeline exit since R2b leaves them:
+// the transcript's mic lines, each 16 kHz clip (silentWav) listed in
+// mic-clips-<stem>.json by its cluster label, and mic-split-<stem>.json with
+// labels, no member and each mic line's voice. room.voices:
+// [{ voiceIndex, label, seconds, lines: [[text, seconds], …] }].
+function writeRoom(outdir, room) {
+    const segments = [{ track: 'them', start_ms: 0, end_ms: 1000, text: 'hi' }];
+    const lines = {};
+    let at = 2000;
+    for (const v of room.voices) {
+        for (const [text, secs] of v.lines) {
+            lines[String(segments.length)] = v.voiceIndex;
+            segments.push({ track: 'me', start_ms: at, end_ms: at + secs * 1000, text });
+            at += secs * 1000 + 500;
+        }
+    }
+    fs.writeFileSync(path.join(outdir, `transcript-${STEM}.json`), JSON.stringify({ engine: 'whisper.cpp', model: 'check', segments, content: null, aec: null, autostop: null }));
+    const clusters = {};
+    for (const v of room.voices) {
+        const clip = path.join(outdir, `voice-clip-${STEM}-mic-${v.label}-1.wav`);
+        silentWav(clip);
+        clusters[v.label] = [clip];
+    }
+    fs.writeFileSync(path.join(outdir, `mic-clips-${STEM}.json`), JSON.stringify({ version: 1, stem: STEM, input: 'aec', clusters }));
+    fs.writeFileSync(path.join(outdir, `mic-split-${STEM}.json`), JSON.stringify({
+        version: 1, stem: STEM, own_print: false, member_label: null, member_by: null,
+        split: { voices: room.voices.map((v) => ({ voiceIndex: v.voiceIndex, totalSeconds: v.seconds })), memberVoiceIndex: null, solo: false },
+        lines, labels: Object.fromEntries(room.voices.map((v) => [String(v.voiceIndex), v.label])),
+    }));
+}
 // What a pipeline exit writes since SAA-405 P5 R2b when the mic split found no
 // split (mic-split.js micSplitFileDoc): the waits hold for this file (R2c), so
 // a fixture that stands for a finished pipeline writes it with the naming data.
@@ -1082,6 +1164,7 @@ async function runFixture(fx, n, ctx) {
     let pipelineWritten = fs.readFileSync(pipelinePath, 'utf8');
     const failuresBefore = failures;
     if (fx.voices === 'ready') writeVoices(outdir, fx.talk, { noClip: fx.noClip || [], vecs: fx.voiceVecs || null });
+    if (fx.room) writeRoom(outdir, fx.room);
     // Voice prints on: the setting the opt-in screen writes (voice-prints.js
     // enable), and nothing else; no store.
     if (fx.printsOn) {
@@ -1566,6 +1649,12 @@ async function runFixture(fx, n, ctx) {
         if (fx.voices === 'late' || fx.voices === 'ready') {
             const rows = await waitFor(() => ev(`__check.qa('.voice-row[data-voice]').length || false`), 12000);
             check(t('the voice rows fill in once the voices are ready'), rows >= 2, String(rows));
+            if (!fx.room) {
+                // SAA-405 P5 R3, control for the room fixtures' "Voices": with no
+                // room voices the section reads as it did.
+                const label = await ev(`__check.q('#voices-label').textContent.trim()`);
+                check(t('with no room voices the section\'s label is "Voices on the call"'), label === 'Voices on the call', JSON.stringify(label));
+            }
             const talk = await ev(`__check.qa('.voice-row[data-voice] .talk').map((e) => e.textContent.trim())`);
             check(t('each voice row shows its talk time, longest first'), talk.length >= 2 && talk[0] === `${Math.round(Math.max(...fx.talk) / 60)} min`, JSON.stringify(talk));
             if (fx.expectVoicesMore) {
@@ -1591,6 +1680,75 @@ async function runFixture(fx, n, ctx) {
                 options.length >= 2 && options.includes('Leave unnamed') && options[options.length - 1] === 'Add someone…', JSON.stringify(options));
             for (const step of fx.drive.filter((s) => s.voice)) {
                 await ev(`(() => { const s = __check.q('.voice-row[data-voice="${step.voice}"] select'); s.value = ${JSON.stringify(step.choose)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+            }
+        }
+        // SAA-405 P5 R3: the room's voices, rendered.
+        if (fx.room) {
+            const R = fx.room;
+            const got = await waitFor(() => ev(`__check.qa('#room-rows .voice-row[data-room-voice]').length || false`), 15000);
+            const view = await ev(`(() => {
+              const shown = (s) => { const e = __check.q(s); return !!e && e.offsetParent !== null; };
+              return {
+                roomShown: shown('#room-group'), roomHead: shown('#room-group') ? __check.q('#room-group .group-head').textContent.trim() : null,
+                callShown: shown('#call-group'), callHead: shown('#call-head') ? __check.q('#call-head').textContent.trim() : null,
+                callRows: __check.qa('#voice-rows .voice-row[data-voice]').length,
+                roomInCall: __check.qa('#voice-rows [data-room-voice]').length, callInRoom: __check.qa('#room-rows [data-voice]').length,
+                labels: __check.qa('#room-rows .voice-row .label').map((e) => e.textContent.trim()),
+                quotes: __check.qa('#room-rows .voice-row').map((r) => [...r.querySelectorAll('.quote')].map((q) => q.textContent.trim())),
+                section: __check.q('#voices-label').textContent.trim(),
+                finding: shown('#voices-finding') ? __check.q('#voices-finding').textContent.trim() : null,
+                more: __check.q('#room-more') ? __check.q('#room-more').textContent.trim() : null,
+                options: __check.q('#room-rows select') ? [...__check.q('#room-rows select').options].map((o) => o.textContent.trim()) : [],
+              };
+            })()`);
+            console.log(`      ${fx.name}: room view ${JSON.stringify(view)}`);
+            check(t(`room voices are under "In the room"${R.expectCall ? ', the call\'s under "On the call"' : ', and there is no call group'}, none in the other's group`),
+                !!got && view.roomShown && view.roomHead === 'In the room' && view.roomInCall === 0 && view.callInRoom === 0
+                && (R.expectCall ? view.callShown && view.callHead === 'On the call' && view.callRows === 2 : !view.callShown && view.callRows === 0), JSON.stringify(view));
+            check(t('the section\'s label is "Voices", not "… on the call", with the room\'s group in it'), view.section === 'Voices' && !/on the call/i.test(view.section), JSON.stringify(view.section));
+            check(t(`room rows are labelled ${JSON.stringify(R.expectLabels)}, numbered within the group, never "Voice N"`),
+                JSON.stringify(view.labels) === JSON.stringify(R.expectLabels) && view.labels.every((l) => !/^Voice \d/.test(l)), JSON.stringify(view.labels));
+            check(t('each room row shows its two longest lines, longest first'), JSON.stringify(view.quotes) === JSON.stringify(R.expectQuotes), JSON.stringify(view.quotes));
+            check(t('a room row\'s choices are the chips, "Leave unnamed" and "Someone else…"'),
+                view.options.includes('Leave unnamed') && view.options[view.options.length - 1] === 'Someone else…' && !view.options.includes('Add someone…'), JSON.stringify(view.options));
+            if (R.expectMore) check(t(`the room group shows two rows and "${R.expectMore}"`), view.more === R.expectMore && view.labels.length === 2, JSON.stringify(view.more));
+            if (!R.expectCall) check(t('no stop message in the window opened for the room\'s voices'), view.finding === null, JSON.stringify(view.finding));
+            // The first room row's clip, played as the page plays it: its own
+            // Audio, loaded under the window's content policy (media-src file:).
+            const clipFile = path.join(outdir, `voice-clip-${STEM}-mic-${R.voices[0].label}-1.wav`);
+            const rate = fs.readFileSync(clipFile).readUInt32LE(24);
+            await ev(`__check.q('#room-rows .voice-row .play').click()`);
+            const clip = await ev(`new Promise((res) => {
+              const a = typeof currentAudio !== 'undefined' ? currentAudio : null;
+              if (!a) return res({ ok: false, why: 'no audio' });
+              const done = (ok, why) => res({ ok, why: why || null, src: decodeURI(a.src), duration: Number.isFinite(a.duration) ? Math.round(a.duration * 1000) / 1000 : null });
+              if (a.readyState >= 1) return done(true);
+              a.addEventListener('loadedmetadata', () => done(true));
+              a.addEventListener('error', () => done(false, 'error ' + (a.error && a.error.code)));
+              setTimeout(() => done(false, 'timeout'), 5000);
+            })`);
+            console.log(`      ${fx.name}: room clip ${JSON.stringify({ ...clip, sampleRate: rate })}`);
+            check(t(`the first room row's clip loads in the window (${rate} Hz, ${clip.duration} s)`),
+                clip.ok && rate === 16000 && clip.src === 'file://' + clipFile && clip.duration === 0.1, JSON.stringify(clip));
+            for (const step of R.drive) {
+                const sel = `#room-rows .voice-row[data-room-voice="${step.room}"]`;
+                await ev(`(() => { const s = __check.q('${sel} select'); s.value = '__someone__'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+                const box = await waitFor(() => ev(`!!__check.q('${sel} .add input')`), 3000);
+                await ev(`(() => { const i = __check.q('${sel} .add input'); i.value = ${JSON.stringify(step.type)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+                await ev(`__check.enter(__check.q('${sel} .add input'))`);
+                await pause(300);
+                const after = await ev(`({ value: __check.q('${sel} select').value, chips: __check.chips().map((c) => c.text) })`);
+                check(t(`"Someone else…" names the room voice ${JSON.stringify(step.type)}, and no chip is added`),
+                    !!box && after.value === step.type && !after.chips.some((c) => c.includes(step.type)), JSON.stringify(after));
+            }
+            if (R.leaveAll) {
+                const sel = `#room-rows .voice-row[data-room-voice="${R.leaveAll.room}"] select`;
+                await ev(`(() => { const s = __check.q('${sel}'); s.value = ${JSON.stringify(R.leaveAll.choose)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+                const chosen = await ev(`__check.q('${sel}').value`);
+                await ev(`__check.q('#leave-all').click()`);
+                await pause(200);
+                const values = await ev(`__check.qa('#room-rows select').map((s) => s.value)`);
+                check(t(`"Leave all unnamed" clears the room's choices too (${JSON.stringify(chosen)} before)`), chosen === R.leaveAll.choose && values.every((v) => v === ''), JSON.stringify(values));
             }
         }
         if (fx.voices === 'outcome') {
