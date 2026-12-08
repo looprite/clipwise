@@ -339,7 +339,7 @@ cp "$REPO_DIR/THIRD_PARTY_NOTICES" "$C/Resources/THIRD_PARTY_NOTICES"
 cp "$ELECTRON_DIST/LICENSE" "$C/Resources/LICENSE.electron"
 cp "$ELECTRON_DIST/LICENSES.chromium.html" "$C/Resources/LICENSES.chromium.html"
 
-# The pipeline, compiled (SAA-198, engineering call 3): the five files capture-cli
+# The pipeline, compiled (SAA-198, engineering call 3): the six files capture-cli
 # and capture-recover reach, as JavaScript that the app's own executable runs as
 # Node. transcribe.py goes beside them. The package.json marks them ES modules.
 # --typeRoots names the server's own @types: with files on the command line tsc
@@ -354,7 +354,7 @@ PIPELINE_OUT="$C/Resources/pipeline"
     --skipLibCheck --types node --typeRoots "$SERVER_DIR/node_modules/@types"
 printf '{ "type": "module" }\n' > "$PIPELINE_OUT/package.json"
 cp "$RECORDER_DIR/transcribe.py" "$PIPELINE_OUT/transcribe.py"
-for f in pipeline/capture-cli.js pipeline/capture-recover.js pipeline/classify-capture.js pipeline/voice-clips.js lib/trash-marker.js; do
+for f in pipeline/capture-cli.js pipeline/capture-recover.js pipeline/classify-capture.js pipeline/voice-clips.js pipeline/mic-clips.js lib/trash-marker.js; do
     [ -f "$PIPELINE_OUT/$f" ] || { echo "build-app: missing $PIPELINE_OUT/$f after tsc" >&2; exit 1; }
 done
 

@@ -19,6 +19,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { classifyCapture, type CaptureClassification, type TranscriptContent } from "./classify-capture.js";
 import { generateVoiceNamingData, sidecarForCapture, type DiarizeSidecar } from "./voice-clips.js";
+import { writeMicClips } from "./mic-clips.js";
 
 type StepName = "transcribe" | "classify" | "diarize";
 type StepRecord = {
@@ -197,10 +198,14 @@ export async function runCapturePipelineWithoutDatabase(dir: string, stem: strin
     // The member's mic split (SAA-405 P2), before the step is settled, so the
     // capture is not sent until it has run. Whatever the call's own split did.
     const micSplit = runMicOnly(dir, stem, tapWav);
+    // The mic voices' clips (SAA-405 P5 R2a), whatever the call's own split
+    // found: a 1:1 call's room voices are named too. Counts only in the log.
+    const micClips = writeMicClips(dir, stem);
+    log(`mic clips: ${micClips.reason}, ${micClips.clips} clip(s)`);
     if (failure) {
-      skip(failure, { mic_split: micSplit });
+      skip(failure, { mic_split: micSplit, mic_clips: micClips });
     } else if (got && got.sidecar.error) {
-      skip(`diarize tool reported an error: ${got.sidecar.error}`, { mic_split: micSplit });
+      skip(`diarize tool reported an error: ${got.sidecar.error}`, { mic_split: micSplit, mic_clips: micClips });
     } else if (got) {
       const voices = got.sidecar.voices.length;
       // The naming window is offered for a call the server could split: two
@@ -217,7 +222,7 @@ export async function runCapturePipelineWithoutDatabase(dir: string, stem: strin
         }
       }
       log(`diarize: ${voices} voice(s) (${got.usedEarly ? "early run" : "ran the binary"}), naming data ${namingData ? "written" : "not written"}`);
-      finish("diarize", "ok", { voices_found: voices, used_early: got.usedEarly, reason: got.reason, naming_data: namingData, naming_error: namingError, mic_split: micSplit });
+      finish("diarize", "ok", { voices_found: voices, used_early: got.usedEarly, reason: got.reason, naming_data: namingData, naming_error: namingError, mic_split: micSplit, mic_clips: micClips });
     }
   }
   return sidecar;
