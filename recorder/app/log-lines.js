@@ -101,7 +101,7 @@ function promptFlowLine(stem, action) {
 // text or a name. Scores against the member's own print go to the score log
 // instead (mic-split.js micMatchScoreLine). Built from mic-split.js's counts
 // only. A reason or member_by outside the fixed set is logged as "other".
-const MIC_SPLIT_REASONS = ['no_voice', 'diarize_failed', 'no_mic', 'unreadable'];
+const MIC_SPLIT_REASONS = ['no_voice', 'diarize_failed', 'no_mic', 'unreadable', 'write_failed'];
 const MIC_MEMBER_BY = ['solo', 'print', 'none'];
 function micSplitLine(stem, decision, sent, reason) {
     const c = (decision && decision.counts) || {};

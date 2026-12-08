@@ -17,7 +17,10 @@
 //    mic-only file's embeddings.
 // D: the pipeline exit: writeMicSplitFor against a fixture folder, the score
 //    log's mic_match line, and the order (the mic split written before the own
-//    print is taken), run and read from main.js.
+//    print is taken), run and read from main.js. Since R2b the file is written
+//    on every run: split null when there is none, plus a reason on a failure.
+// E: the naming window's room voices (SAA-405 P5 R2b): identity-rules.js
+//    micVoicesForPage and identity-answer.js readMicVoices, and `heard`.
 // Every name here is invented. Every temporary folder is removed before the
 // run exits, pass or fail, and printed as "temp: <path>". The modules are
 // required inside run(), so on code without them the run fails.
@@ -156,14 +159,18 @@ function run() {
         micVoiceBase([{ voiceIndex: 1 }, { voiceIndex: 2 }, { voiceIndex: 3 }]) === 4 && micVoiceBase([{ voiceIndex: 1 }]) === 2 && micVoiceBase([]) === 1 && micVoiceBase(undefined) === 1);
     // No voice, no split.
     const none = decideMicSplit({ micDiarize: mic([short('S1'), bleed('S2')], []), callVoices: [], segments: lines3, self: SELF });
-    check('A22 no kept cluster → no split, reason no_voice, and no file to write', none.split === null && none.reason === 'no_voice' && micSplitFileDoc('s', none) === null);
+    const noneDoc = micSplitFileDoc('s', none);
+    check('A22 no kept cluster → no split, reason no_voice; the file still written, split null, no reason field (R2b)',
+        none.split === null && none.reason === 'no_voice' && !!noneDoc && noneDoc.split === null && !('reason' in noneDoc), JSON.stringify(noneDoc));
     const failed = decideMicSplit({ micDiarize: { version: 1, clusters: [], segments: [], error: 'boom' }, callVoices: [], segments: lines3, self: null });
     check('A23 a mic-only file with an error, or none → no split, reason unreadable', failed.split === null && failed.reason === 'unreadable'
         && decideMicSplit({ micDiarize: null, callVoices: [], segments: [], self: null }).reason === 'unreadable');
     const doc = micSplitFileDoc('2026-10-31T10-00-00Z', p1);
-    check('A24 the file holds numbers, yes/no and one label: no embedding, score or text',
-        JSON.stringify(Object.keys(doc).sort()) === '["lines","member_by","member_label","own_print","split","stem","version"]'
-        && !JSON.stringify(doc).includes('embedding') && !JSON.stringify(doc).includes('"x"') && doc.member_label === 'S1');
+    check('A24 the file holds numbers, yes/no and cluster labels (the member\'s, and each voice\'s since R2b): no embedding, score or text',
+        JSON.stringify(Object.keys(doc).sort()) === '["labels","lines","member_by","member_label","own_print","split","stem","version"]'
+        && !JSON.stringify(doc).includes('embedding') && !JSON.stringify(doc).includes('"x"') && doc.member_label === 'S1'
+        && JSON.stringify(doc.labels) === JSON.stringify(Object.fromEntries(p1.split.voices.map((v, k) => [String(v.voiceIndex), ['S1', 'S2'][k]]))),
+        JSON.stringify(doc));
 
     // ---- B. the payload ----------------------------------------------------
     const STEM = '2026-10-31T10-00-00Z';
@@ -221,6 +228,24 @@ function run() {
     const unreadable = folder();
     fs.writeFileSync(path.join(unreadable.outdir, `mic-split-${STEM}.json`), '{ not json');
     check('B16 an unreadable file → no micSplit, body byte-identical to the no-file body', body(unreadable) === baseline);
+    // R2b: the file is written on every run, and a split's gains `labels`.
+    // None of that may change what is sent.
+    const noSplitDoc = micSplitFileDoc(STEM, decideMicSplit({ micDiarize: mic([], []), callVoices: [], segments: [], self: null }));
+    const nullFolder = folder();
+    nullFolder.write(`mic-split-${STEM}.json`, noSplitDoc);
+    const gotNull = body(nullFolder);
+    check('B17 a no-split run: split null → body byte-identical to the no-file body', noSplitDoc.split === null && gotNull === baseline, gotNull.slice(0, 200));
+    const failedDoc = micSplitFileDoc(STEM, decideMicSplit({ micDiarize: null, callVoices: [], segments: [], self: null }), { failure: 'diarize_failed' });
+    const failedFolder = folder();
+    failedFolder.write(`mic-split-${STEM}.json`, failedDoc);
+    const gotFailed = body(failedFolder);
+    check('B18 split null plus reason → body byte-identical to the no-file body, and "diarize_failed" nowhere in it',
+        failedDoc.reason === 'diarize_failed' && gotFailed === baseline && !gotFailed.includes('diarize_failed'), gotFailed.slice(0, 200));
+    const labelled = folder();
+    labelled.write(`mic-split-${STEM}.json`, { ...good, labels: { 3: 'S1', 4: 'S2' } });
+    const gotLabelled = body(labelled);
+    check('B19 a split with the voice→label map → body byte-identical to the same split without it, and no label in it',
+        gotLabelled === body(goodFolder) && !/"S[12]"/.test(gotLabelled) && !gotLabelled.includes('labels'), gotLabelled.slice(0, 300));
 
     // ---- C. the member's own print (P6, the bootstrap) ---------------------
     const S1 = '2026-10-31T10-00-00Z';
@@ -327,6 +352,43 @@ function run() {
             d.clusters.length === 2 && d.clusters.every((c) => !('embedding' in c)) && d.clusters[0].totalSeconds === 40 && d.segments.length === 1, JSON.stringify(d));
     }
 
+    {
+        // R2b: a no-split run now leaves mic-split-<stem>.json with split null
+        // where it used to leave no file. What the own print gains must be the
+        // same either way: the same store (count, every source's stem, vector
+        // and seconds), with no print yet (the bootstrap) and with one, with
+        // and without diarize's host print. The result name is printed too.
+        const nullDoc = micSplitFileDoc(S2, decideMicSplit({ micDiarize: mic([], []), callVoices: [], segments: [], self: null }));
+        const countOf = (f) => { const s = f.vp.load().self; return s ? s.count : 0; };
+        const runOnce = ({ printFirst, host, doc }) => {
+            const f = printFirst ? withPrint() : vpFolder();
+            callFiles(f, S2, { solo: false, ownPrint: printFirst, memberLabel: null, splitFile: false });
+            if (!host) fs.rmSync(path.join(f.outdir, `host-print-${S2}.json`));
+            if (doc) f.write(`mic-split-${S2}.json`, doc);
+            const before = countOf(f);
+            const r = f.vp.ingestHostPrint(S2);
+            return { r, before, after: countOf(f), self: JSON.stringify(f.vp.load().self) };
+        };
+        for (const [name, printFirst, host] of [['C12 bootstrap (no print yet), host print present', false, true], ['C13 bootstrap (no print yet), no host print', false, false],
+            ['C14 with a print, host print present', true, true], ['C15 with a print, no host print', true, false]]) {
+            const absent = runOnce({ printFirst, host, doc: null });
+            const asNull = runOnce({ printFirst, host, doc: nullDoc });
+            check(`${name}: split null adds exactly what no file adds (same store)`, nullDoc.split === null && absent.self === asNull.self,
+                `absent ${absent.r} ${absent.self} | null ${asNull.r} ${asNull.self}`);
+            console.log(`     absent: ${absent.r}, count ${absent.before} -> ${absent.after}; split null: ${asNull.r}, count ${asNull.before} -> ${asNull.after}`);
+        }
+        // Control: the same fixture with a split the own print does take (solo,
+        // the bootstrap) changes the store, so the comparison above can see a
+        // change; with no split nothing is taken either way (as C2 and C4 have it).
+        const soloDoc = { version: 1, stem: S2, own_print: false, member_label: 'S1', member_by: 'solo',
+            split: { voices: [{ voiceIndex: 3, totalSeconds: 40 }], memberVoiceIndex: 3, solo: true }, lines: {} };
+        const ctl = runOnce({ printFirst: false, host: true, doc: soloDoc });
+        const ctlAbsent = runOnce({ printFirst: false, host: true, doc: null });
+        check('C16 control: the bootstrap fixture with a solo split adds the first contribution (count 0 -> 1), and differs from the no-file store',
+            ctl.before === 0 && ctl.after === 1 && ctl.self !== ctlAbsent.self, `${ctl.r} ${ctl.before} -> ${ctl.after}`);
+        console.log(`     solo split: ${ctl.r}, count ${ctl.before} -> ${ctl.after}`);
+    }
+
     // ---- D. Pipeline exit: writeMicSplitFor, the score line, the order -------
     const pipelineFiles = (f, stem, { micDiarize = true, micError = null } = {}) => {
         f.write(`transcript-${stem}.json`, { segments: [them(0, 2), me(3, 6), me(7, 9)] });
@@ -345,14 +407,47 @@ function run() {
         check('D1 writeMicSplitFor: a solo call writes mic-split-<stem>.json (mode 600), voices after the call\'s (3), both mic lines the member\'s',
             r.sent && !!doc && doc.split.memberVoiceIndex === 3 && doc.split.solo === true && doc.member_by === 'solo'
             && JSON.stringify(doc.lines) === '{"1":3,"2":3}' && (fs.statSync(file).mode & 0o777) === 0o600, JSON.stringify({ r: { sent: r.sent, reason: r.reason }, doc }));
+        const readFile = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null);
         f.write(`mic-diarize-${S1}.json`, { version: 1, clusters: [], segments: [], error: 'boom' });
         const r2 = ms.writeMicSplitFor({ outdir: f.outdir, stem: S1, self: null });
-        check('D2 writeMicSplitFor: a later run whose tool reported an error removes the earlier file and writes none',
-            !r2.sent && r2.reason === 'diarize_failed' && !fs.existsSync(file), JSON.stringify({ sent: r2.sent, reason: r2.reason }));
+        const d2 = readFile();
+        check('D2 writeMicSplitFor: a later run whose tool reported an error replaces the earlier file with split null and reason diarize_failed (mode 600)',
+            !r2.sent && r2.reason === 'diarize_failed' && !!d2 && d2.split === null && d2.reason === 'diarize_failed' && JSON.stringify(d2.lines) === '{}'
+            && (fs.statSync(file).mode & 0o777) === 0o600, JSON.stringify({ sent: r2.sent, reason: r2.reason, d2 }));
         fs.rmSync(path.join(f.outdir, `mic-diarize-${S1}.json`));
         f.write(`pipeline-${S1}.json`, { steps: { diarize: { detail: { mic_split: { ran: false, input: null, reason: 'no_mic' } } } } });
         const r3 = ms.writeMicSplitFor({ outdir: f.outdir, stem: S1, self: null });
-        check('D3 writeMicSplitFor: no mic-only file → no file, reason from the pipeline record (no_mic)', !r3.sent && r3.reason === 'no_mic' && !fs.existsSync(file), r3.reason);
+        const d3 = readFile();
+        check('D3 writeMicSplitFor: no mic-only file, no mic (pipeline record) → split null, no reason field (not a failure)',
+            !r3.sent && r3.reason === 'no_mic' && !!d3 && d3.split === null && !('reason' in d3), JSON.stringify({ reason: r3.reason, d3 }));
+        f.write(`pipeline-${S1}.json`, { steps: { diarize: { detail: { mic_split: { ran: true, input: 'aec', reason: 'failed' } } } } });
+        const r3b = ms.writeMicSplitFor({ outdir: f.outdir, stem: S1, self: null });
+        const d3b = readFile();
+        check('D3b writeMicSplitFor: no mic-only file, the tool failed (pipeline record) → split null, reason diarize_failed',
+            !r3b.sent && r3b.reason === 'diarize_failed' && !!d3b && d3b.split === null && d3b.reason === 'diarize_failed', JSON.stringify({ reason: r3b.reason, d3b }));
+        f.write(`mic-diarize-${S1}.json`, { version: 1, clusters: [{ label: 'S1', totalSeconds: 6, status: 'under_min' }], segments: [], error: null });
+        const r8 = ms.writeMicSplitFor({ outdir: f.outdir, stem: S1, self: null });
+        const d8 = readFile();
+        check('D8 writeMicSplitFor: the split ran and found no kept voice → split null written, no reason field',
+            !r8.sent && r8.reason === 'no_voice' && !!d8 && d8.split === null && !('reason' in d8) && d8.version === 1 && d8.stem === S1, JSON.stringify({ reason: r8.reason, d8 }));
+    }
+    {
+        // A write that fails (the folder read-only, in this check's own temp
+        // folder): reason write_failed, not unreadable, and no file left. Both
+        // write paths: no split (the tool's error) and a split (a solo call).
+        const f = vpFolder();
+        pipelineFiles(f, S1, { micError: 'boom' });
+        fs.chmodSync(f.outdir, 0o500);
+        let rFail, rSplit;
+        try { rFail = ms.writeMicSplitFor({ outdir: f.outdir, stem: S1, self: null }); } finally { fs.chmodSync(f.outdir, 0o700); }
+        const leftFail = fs.existsSync(path.join(f.outdir, `mic-split-${S1}.json`));
+        pipelineFiles(f, S1);
+        fs.chmodSync(f.outdir, 0o500);
+        try { rSplit = ms.writeMicSplitFor({ outdir: f.outdir, stem: S1, self: null }); } finally { fs.chmodSync(f.outdir, 0o700); }
+        const leftSplit = fs.existsSync(path.join(f.outdir, `mic-split-${S1}.json`));
+        check('D9 a write that fails → reason write_failed and no file left, on the no-split path and the split path',
+            rFail.reason === 'write_failed' && !rFail.sent && !leftFail && rSplit.reason === 'write_failed' && !rSplit.sent && !leftSplit,
+            JSON.stringify({ fail: rFail.reason, leftFail, split: rSplit.reason, leftSplit }));
     }
     {
         const two = decideMicSplit({ micDiarize: mic([kept('S1', 60, at(0.85)), kept('S2', 40, at(0.2))], [seg('S1', 0, 10)]), callVoices: [], segments: line, self: SELF });
@@ -390,6 +485,66 @@ function run() {
             wired && /\n\s*afterPipeline\(stem\);/.test(main) && /queueRecoveredCaptures\(triggeredAtMs\)\) afterPipeline\(recovered\);/.test(main)
             && callsOf('voicePrintsAfterPipeline') === 0 && callsOf('micSplitAfterPipeline') === 0,
             JSON.stringify({ wired, vpa: callsOf('voicePrintsAfterPipeline'), msa: callsOf('micSplitAfterPipeline') }));
+    }
+
+    // ---- E. The naming window's room voices (R2b) ----------------------------
+    const rules = require('./identity-rules.js');
+    const answers = require('./identity-answer.js');
+    {
+        const call = rules.namingDataForPage({ voices: [{ voiceIndex: 1, clipPaths: [], lines: [] }, { voiceIndex: 2, clipPaths: [], lines: [] }] });
+        const room = rules.micVoicesForPage({ split: { voices: [{ voiceIndex: 3, totalSeconds: 30 }, { voiceIndex: 4, totalSeconds: 20 }], memberVoiceIndex: null, solo: false },
+            lines: {}, labels: { 3: 'S1', 4: 'S2' } }, null, []);
+        check('E1 heard: every call voice says call, every mic voice says mic',
+            call.voices.length === 2 && call.voices.every((v) => v.heard === 'call') && room.length === 2 && room.every((v) => v.heard === 'mic'),
+            JSON.stringify({ call: call.voices.map((v) => v.heard), room: room.map((v) => v.heard) }));
+    }
+    const doc2 = (memberVoiceIndex, solo = false, voices = [{ voiceIndex: 3, totalSeconds: 30 }, { voiceIndex: 4, totalSeconds: 20 }]) =>
+        ({ split: { voices, memberVoiceIndex, solo }, lines: {}, labels: { 3: 'S1', 4: 'S2' } });
+    const idsOf = (list) => JSON.stringify(list.map((v) => v.voiceIndex));
+    {
+        const got = rules.micVoicesForPage(doc2(3), null, []);
+        check('E2 a member is known → every other mic voice, not the member', idsOf(got) === '[4]', idsOf(got));
+    }
+    {
+        const got = rules.micVoicesForPage(doc2(null), null, []);
+        check('E3 no member → every kept mic voice', idsOf(got) === '[3,4]', idsOf(got));
+    }
+    {
+        const one = [{ voiceIndex: 3, totalSeconds: 40 }];
+        const got = rules.micVoicesForPage(doc2(3, true, one), null, []);
+        const noMember = rules.micVoicesForPage(doc2(null, true, one), null, []);
+        check('E4 a solo call → none', idsOf(got) === '[]', idsOf(got));
+        check('E4b a solo call whose member field is missing (null) → still none', idsOf(noMember) === '[]', idsOf(noMember));
+    }
+    {
+        // Call and mic lines interleaved, through the real writer and reader:
+        // writeMicSplitFor numbers the lines by their index in the transcript's
+        // whole segments list, and readMicVoices hands micVoicesForPage that
+        // same list. Two mic voices, no print, so no member and both listed;
+        // each mic line lies inside one voice's segments, so its voice is known.
+        const f = vpFolder();
+        const say = (track, s, e, text) => ({ track, start_ms: s * 1000, end_ms: e * 1000, text });
+        const segs = [say('them', 0, 2, 'call one'), say('me', 3, 6, 'room A three'), say('them', 6.5, 8, 'call two'), say('me', 9, 13, 'room B four'),
+            say('me', 14, 15, 'room A one'), say('them', 16, 17, 'call three'), say('me', 18, 22, 'room A four'), say('me', 23, 24, 'room B one'),
+            say('me', 25, 30, 'room B five')];
+        f.write(`transcript-${S1}.json`, { segments: segs });
+        f.write(`diarize-${S1}.json`, { voices: [{ voiceIndex: 1, totalSeconds: 30 }, { voiceIndex: 2, totalSeconds: 20 }], segments: [{ start: 0, end: 2, voiceIndex: 1 }], error: null });
+        f.write(`mic-diarize-${S1}.json`, { version: 1, clusters: [kept('S1', 40, at(0.5)), kept('S2', 25, at(0.4))],
+            segments: [seg('S1', 3, 6), seg('S2', 9, 13), seg('S1', 14, 15), seg('S1', 18, 22), seg('S2', 23, 24), seg('S2', 25, 30)], error: null });
+        f.write(`mic-clips-${S1}.json`, { version: 1, stem: S1, input: 'aec', clusters: { S1: ['/c/a1.wav', '/c/a2.wav'], S2: ['/c/b1.wav'] } });
+        const w = ms.writeMicSplitFor({ outdir: f.outdir, stem: S1, self: null });
+        const got = answers.readMicVoices(f.outdir, S1, rules.micVoicesForPage);
+        const byId = Object.fromEntries(got.map((v) => [v.voiceIndex, v]));
+        const texts = (v) => JSON.stringify(v ? v.lines.map((l) => l.text) : null);
+        console.log(`     file lines: ${JSON.stringify(JSON.parse(fs.readFileSync(path.join(f.outdir, `mic-split-${S1}.json`), 'utf8')).lines)}; split.voices: ${JSON.stringify(w.decision.split.voices)}`);
+        check('E5 interleaved call and mic lines: each mic voice gets exactly its own two longest lines\' text, longest first',
+            idsOf(got) === '[3,4]' && texts(byId[3]) === '["room A four","room A three"]' && texts(byId[4]) === '["room B five","room B four"]',
+            `3: ${texts(byId[3])} 4: ${texts(byId[4])}`);
+        check('E6 each mic voice\'s clips are its own label\'s, and its seconds its real talk time (split.voices totalSeconds: 40, 25)',
+            byId[3] && JSON.stringify(byId[3].clipPaths) === '["/c/a1.wav","/c/a2.wav"]' && byId[4] && JSON.stringify(byId[4].clipPaths) === '["/c/b1.wav"]'
+            && byId[3].seconds === 40 && byId[4].seconds === 25, JSON.stringify(got.map((v) => ({ v: v.voiceIndex, clips: v.clipPaths, seconds: v.seconds }))));
+        check('E7 the lines carry seconds from the transcript (start, end)', byId[3] && byId[3].lines[0].start === 18 && byId[3].lines[0].end === 22,
+            JSON.stringify(byId[3] && byId[3].lines[0]));
     }
 }
 

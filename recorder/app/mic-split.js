@@ -114,7 +114,7 @@ function pickMember(scored) {
 //   reason   why there is no split: 'no_voice' or 'unreadable'
 function decideMicSplit({ micDiarize, callVoices, segments, self }) {
     const empty = (reason, extra = {}) => ({
-        split: null, lines: {}, memberLabel: null, memberBy: null, scores: [], reason,
+        split: null, lines: {}, memberLabel: null, voiceLabels: {}, memberBy: null, scores: [], reason,
         counts: { clusters: 0, kept: 0, under_min: 0, bleed: 0, own_print: !!self, member: false, member_by: 'none', solo: false,
             mic_lines: 0, member_lines: 0, other_lines: 0, unmarked: 0, ...extra },
     });
@@ -177,6 +177,9 @@ function decideMicSplit({ micDiarize, callVoices, segments, self }) {
         },
         lines,
         memberLabel: member ? member.label : null,
+        // Each mic voice's diarize cluster label (SAA-405 P5 R2b), so the
+        // naming window can find its clips (mic-clips-<stem>.json is keyed by label).
+        voiceLabels: Object.fromEntries(numbered.map((c) => [String(c.voiceIndex), c.label])),
         memberBy,
         scores: scored.map((c) => ({ voice: c.voiceIndex, seconds: round(c.totalSeconds), self: round(c.score) })),
         reason: null,
@@ -185,11 +188,27 @@ function decideMicSplit({ micDiarize, callVoices, segments, self }) {
     };
 }
 
-// What main.js writes to mic-split-<stem>.json: numbers, yes/no, one cluster
-// label and how the member was picked, never an embedding or a line's text.
-// null when there is no split, and then no file is written.
-function micSplitFileDoc(stem, decision) {
-    if (!decision || !decision.split) return null;
+// What main.js writes to mic-split-<stem>.json: numbers, yes/no, cluster
+// labels and how the member was picked, never an embedding or a line's text.
+// Written on every run (SAA-405 P5 R2b, decided 12-08), so the naming window
+// can tell "no split" from "not yet": split null when there is none, and then
+// `reason` too when the split could not be made (`failure`: diarize_failed or
+// unreadable), none when it ran and found no voice or there was no mic.
+// `labels` (voiceIndex -> cluster label) is for the naming window's clips; it
+// and `reason` stay here: readMicSplitDoc sends neither.
+function micSplitFileDoc(stem, decision, { failure = null } = {}) {
+    if (!decision || !decision.split) {
+        return {
+            version: FILE_VERSION,
+            stem,
+            own_print: !!(decision && decision.counts && decision.counts.own_print),
+            member_label: null,
+            member_by: null,
+            split: null,
+            lines: {},
+            ...(failure ? { reason: failure } : {}),
+        };
+    }
     return {
         version: FILE_VERSION,
         stem,
@@ -198,6 +217,7 @@ function micSplitFileDoc(stem, decision) {
         member_by: decision.memberBy,
         split: decision.split,
         lines: decision.lines,
+        labels: decision.voiceLabels,
     };
 }
 
@@ -243,13 +263,31 @@ function readMicSplitDoc(doc, { callVoices = [], segments = [] } = {}) {
 }
 
 // One capture's mic split, from its files in `outdir`, written to
-// mic-split-<stem>.json (mode 600) when there is a split. Any earlier file is
-// removed first, so a run that finds no split leaves none. Never throws.
+// mic-split-<stem>.json (mode 600) on every run: split null when there is none
+// (micSplitFileDoc). Any earlier file is removed first, so a file is always
+// this run's; only a write that fails leaves none. Never throws.
 // -> { decision, sent, reason, modelRevision }
-//   reason  why nothing was written: no_voice, diarize_failed, no_mic or unreadable
+//   sent    true when the file holds a split
+//   reason  why it holds none: no_voice, no_mic, diarize_failed or unreadable
+//           (the last two also written into the file as its `reason`), or
+//           write_failed when the file could not be written (none is left)
+const SPLIT_FAILURES = new Set(['diarize_failed', 'unreadable']);
 function writeMicSplitFor({ outdir, stem, self = null }) {
     const file = path.join(outdir, `mic-split-${stem}.json`);
-    const none = (reason) => ({ decision: decideMicSplit({ micDiarize: null, callVoices: [], segments: [], self }), sent: false, reason, modelRevision: null });
+    const write = (doc) => {
+        try {
+            fs.writeFileSync(file, JSON.stringify(doc, null, 2) + '\n', { mode: 0o600 });
+            fs.chmodSync(file, 0o600);
+            return true;
+        } catch {
+            try { fs.rmSync(file, { force: true }); } catch {}
+            return false;
+        }
+    };
+    const none = (reason, modelRevision = null, decision = decideMicSplit({ micDiarize: null, callVoices: [], segments: [], self })) => {
+        const wrote = write(micSplitFileDoc(stem, decision, { failure: SPLIT_FAILURES.has(reason) ? reason : null }));
+        return { decision, sent: false, reason: wrote ? reason : 'write_failed', modelRevision };
+    };
     try { fs.rmSync(file, { force: true }); } catch {}
     const readIn = (name) => JSON.parse(fs.readFileSync(path.join(outdir, name), 'utf8'));
     let micDiarize;
@@ -275,16 +313,9 @@ function writeMicSplitFor({ outdir, stem, self = null }) {
         if (!d.error && Array.isArray(d.voices) && Array.isArray(d.segments)) callVoices = d.voices.map((v) => ({ voiceIndex: v.voiceIndex, totalSeconds: v.totalSeconds }));
     } catch {}
     const decision = decideMicSplit({ micDiarize, callVoices, segments, self });
-    const doc = micSplitFileDoc(stem, decision);
     const modelRevision = typeof micDiarize.modelRevision === 'string' ? micDiarize.modelRevision : null;
-    if (!doc) return { decision, sent: false, reason: decision.reason || 'no_voice', modelRevision };
-    try {
-        fs.writeFileSync(file, JSON.stringify(doc, null, 2) + '\n', { mode: 0o600 });
-        fs.chmodSync(file, 0o600);
-    } catch {
-        try { fs.rmSync(file, { force: true }); } catch {}
-        return { decision, sent: false, reason: 'unreadable', modelRevision };
-    }
+    if (!decision.split) return none(decision.reason || 'no_voice', modelRevision, decision);
+    if (!write(micSplitFileDoc(stem, decision))) return { decision, sent: false, reason: 'write_failed', modelRevision };
     return { decision, sent: true, reason: null, modelRevision };
 }
 

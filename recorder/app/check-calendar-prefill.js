@@ -519,10 +519,10 @@ checkFn('v: a name chosen for a second voice moves to it; the first is left unna
             { voiceIndex: 2, clipPaths: ['/c/2a.wav'], lines: [{ text: 'voice two speaking', start: 0, end: 4.25 }] },
         ],
     });
-    checkFn('v: namingDataForPage keeps each voice\'s voiceIndex, clipPaths and lines, and each line\'s text, start and end unchanged', () => {
+    checkFn('v: namingDataForPage keeps each voice\'s voiceIndex, clipPaths and lines, and each line\'s text, start and end unchanged, and marks each voice heard on the call', () => {
         const src = typed();
         const out = ia.namingDataForPage(src);
-        const want = { voices: src.voices.map((v) => ({ voiceIndex: v.voiceIndex, clipPaths: v.clipPaths, lines: v.lines })) };
+        const want = { voices: src.voices.map((v) => ({ voiceIndex: v.voiceIndex, heard: 'call', clipPaths: v.clipPaths, lines: v.lines })) };
         return [JSON.stringify(out) === JSON.stringify(want), JSON.stringify(out)];
     });
     checkFn('v: control: an embedding planted on a voice, on a line and at the top is dropped, and the rest still comes through', () => {

@@ -231,6 +231,23 @@ function readNamingData(dir, stem) {
     }
 }
 
+// The room's voices for the naming window (SAA-405 P5 R2b): the three files
+// micVoicesForPage (identity-rules.js) reads, as they are on disk. The
+// transcript's segments are passed whole and in file order: the mic split's
+// `lines` keys are indexes into exactly that list (mic-split.js
+// decideMicSplit, from the same transcript-<stem>.json). [] when there is no
+// split or a file can't be read.
+function readMicVoices(dir, stem, micVoicesForPage) {
+    const read = (name) => {
+        try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; }
+    };
+    const split = read(`mic-split-${stem}.json`);
+    if (!split || !split.split) return [];
+    const transcript = read(`transcript-${stem}.json`);
+    const segments = transcript && Array.isArray(transcript.segments) ? transcript.segments : [];
+    return micVoicesForPage(split, read(`mic-clips-${stem}.json`), segments);
+}
+
 // The answer already on file for a capture, if any — read here so the
 // "Rename voices…" reopen can pre-select each voice's current name rather
 // than starting from "Not sure" again.
@@ -358,6 +375,7 @@ module.exports = {
     recentPendingIdentityStems,
     writeVoiceNamesAnswer,
     readNamingData,
+    readMicVoices,
     namingSettled,
     pendingVoiceNamingStems,
     recentPendingVoiceNamingStems,

@@ -161,6 +161,7 @@ function answerForPage(saved) {
 // file holds. Per voice voiceIndex, clipPaths and lines; per line text, start
 // and end (voice-clips.ts:183, `lines: Array<{ text: string; start: number;
 // end: number }>`), copied as they are. Null when it has no voices list.
+// Each voice says where it was heard (SAA-405 P5 R2b): these are the call's.
 function namingDataForPage(data) {
     if (!data || typeof data !== 'object' || !Array.isArray(data.voices)) return null;
     return {
@@ -168,12 +169,50 @@ function namingDataForPage(data) {
             .filter((v) => v && Number.isInteger(v.voiceIndex))
             .map((v) => ({
                 voiceIndex: v.voiceIndex,
+                heard: 'call',
                 clipPaths: (Array.isArray(v.clipPaths) ? v.clipPaths : []).filter((p) => typeof p === 'string'),
                 lines: (Array.isArray(v.lines) ? v.lines : [])
                     .filter((l) => l && typeof l.text === 'string')
                     .map((l) => ({ text: l.text, start: l.start, end: l.end })),
             })),
     };
+}
+
+// The room's voices to name (SAA-405 P5 R2b), heard on the member's mic: from
+// mic-split-<stem>.json (which mic voices, their numbers, the member, solo,
+// each mic line's voice, each voice's cluster label), mic-clips-<stem>.json
+// (clips by label) and the transcript's segments (the lines' text).
+//   solo       none: the one voice is the member's, even if the member field
+//              were ever missing (a member's own voice offered for naming
+//              would be a wrong name)
+//   a member   every other mic voice
+//   no member  every mic voice, so the member can say "This is me" (R4)
+// Per voice: voiceIndex, heard 'mic', clipPaths (its own label's), seconds,
+// and its two longest mic lines (the ones the split gave it), in seconds.
+// [] when there is no split. Nothing here is sent.
+function micVoicesForPage(micSplitDoc, micClipsDoc, segments) {
+    const s = micSplitDoc && typeof micSplitDoc === 'object' ? micSplitDoc.split : null;
+    if (!s || typeof s !== 'object' || !Array.isArray(s.voices) || s.solo === true) return [];
+    const labels = micSplitDoc.labels && typeof micSplitDoc.labels === 'object' ? micSplitDoc.labels : {};
+    const clips = micClipsDoc && typeof micClipsDoc === 'object' && micClipsDoc.clusters && typeof micClipsDoc.clusters === 'object'
+        ? micClipsDoc.clusters : {};
+    const lineVoices = micSplitDoc.lines && typeof micSplitDoc.lines === 'object' ? micSplitDoc.lines : {};
+    const segs = Array.isArray(segments) ? segments : [];
+    const duration = (l) => l.end - l.start;
+    return s.voices
+        .filter((v) => v && Number.isInteger(v.voiceIndex) && v.voiceIndex !== s.memberVoiceIndex)
+        .map((v) => {
+            const label = labels[String(v.voiceIndex)];
+            const clipPaths = typeof label === 'string' && Array.isArray(clips[label]) ? clips[label].filter((p) => typeof p === 'string') : [];
+            const lines = Object.entries(lineVoices)
+                .filter(([, voice]) => voice === v.voiceIndex)
+                .map(([key]) => segs[Number(key)])
+                .filter((g) => g && g.track === 'me' && typeof g.text === 'string')
+                .map((g) => ({ text: g.text, start: g.start_ms / 1000, end: g.end_ms / 1000 }))
+                .sort((a, b) => duration(b) - duration(a))
+                .slice(0, 2);
+            return { voiceIndex: v.voiceIndex, heard: 'mic', clipPaths, seconds: Number(v.totalSeconds) || 0, lines };
+        });
 }
 
 // What a new correction corrects (SAA-258): the answer the server holds. Only
@@ -685,6 +724,7 @@ return {
     saveBlocked,
     usableHostName,
     recordedByLine,
+    micVoicesForPage,
     selfNameFrom,
     peopleFieldFromAnswer,
     LEAVE_UNNAMED,

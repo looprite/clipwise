@@ -20,7 +20,7 @@ const path = require('path');
 // the files its answers live in (identity-answer.js, main.js's only).
 const {
     IDENTITY_WINDOW, contentHeightFor, selfNameFrom,
-    buildAnswerDoc, answerChanged, answerForPage, namingDataForPage, correctsFor,
+    buildAnswerDoc, answerChanged, answerForPage, namingDataForPage, micVoicesForPage, correctsFor,
     CALENDAR_PREVIEW_WAIT_MS, calendarPrefillFrom, calendarPreviewBody, calendarPreviewRecordFrom, calendarInviteesFrom, buildInviteeNamesDoc,
     buildVoiceNamesDoc, assignVoice, peopleField, addPerson, answerGuests,
 } = require('./identity-rules.js');
@@ -28,7 +28,7 @@ const {
     writeAnswer, readAnswer, writeInviteeNames, writeCalendarPreview, writeVoiceDecision, readVoiceDecision, removeVoiceDecision,
     writeLaterMarker, readLaterMarker, deleteLaterMarker,
     recentPendingIdentityStems,
-    writeVoiceNamesAnswer, readNamingData, recentPendingVoiceNamingStems,
+    writeVoiceNamesAnswer, readNamingData, readMicVoices, recentPendingVoiceNamingStems,
     readVoiceNamesAnswer, mostRecentNamedStem, mostRecentCaptureStem,
 } = require('./identity-answer.js');
 const { stopMessageFor } = require('./voice-naming-wait.js');
@@ -1419,8 +1419,9 @@ function voicePrintsAfterPipeline(stem) {
 // (voice-prints.js). Runs whether prints are on or off; with them on, the
 // member's own print (less this capture's contribution) picks the member on a
 // call that isn't solo, and the scores go to the score log. The day log gets
-// one line of counts. Never throws: on a failure no file is written, and the
-// capture is sent without a split, as today.
+// one line of counts. Never throws. The file is written on every run, split
+// null when there is none (SAA-405 P5 R2b); with no split, or no file (a write
+// that failed), the capture is sent without one, as today.
 function micSplitAfterPipeline(stem) {
     try {
         let self = null;
@@ -5035,7 +5036,10 @@ function beginNamingDataWait(capture) {
         const data = namingDataForPage(readNamingData(OUTDIR, capture.stem));
         if (data) {
             stop();
-            identityWindow.win.webContents.send('identity:voices', { namingData: data, diarize: readDiarizeVoices(capture.stem) });
+            // micVoices: the room's voices (SAA-405 P5 R2b), which the page
+            // ignores until the window groups them (R3).
+            identityWindow.win.webContents.send('identity:voices', { namingData: data, diarize: readDiarizeVoices(capture.stem),
+                micVoices: readMicVoices(OUTDIR, capture.stem, micVoicesForPage) });
             return;
         }
         const stopMessage = stopMessageFor(readPipelineSidecar(OUTDIR, capture.stem));
