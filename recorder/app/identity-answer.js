@@ -9,6 +9,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { micVoicesForPage } = require('./identity-rules.js');
 
 // The saved answer for a capture, or null when there is none or it can't be read.
 function readAnswer(dir, stem) {
@@ -231,21 +232,73 @@ function readNamingData(dir, stem) {
     }
 }
 
-// The room's voices for the naming window (SAA-405 P5 R2b): the three files
-// micVoicesForPage (identity-rules.js) reads, as they are on disk. The
-// transcript's segments are passed whole and in file order: the mic split's
-// `lines` keys are indexes into exactly that list (mic-split.js
-// decideMicSplit, from the same transcript-<stem>.json). [] when there is no
-// split or a file can't be read.
-function readMicVoices(dir, stem, micVoicesForPage) {
+// A call's mic split as the room side may use it (SAA-405 P5 R2c, decided
+// 12-08): only a file holding a split and a `labels` object, which R2b and
+// later write. The released app (v0.1.202612062241, P3) writes the split
+// without labels and has no clips for it, so its calls never gain room voices
+// to name: nothing pending, no window from the tray, no room_voices prompt.
+// The one place that test is made. null otherwise.
+function readRoomSplit(dir, stem) {
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(path.join(dir, `mic-split-${stem}.json`), 'utf8')); } catch { return null; }
+    if (!doc || typeof doc !== 'object' || !doc.split || typeof doc.split !== 'object') return null;
+    if (!doc.labels || typeof doc.labels !== 'object' || Array.isArray(doc.labels)) return null;
+    return doc;
+}
+
+// The room's voices for a call (SAA-405 P5 R2b, R2c), through readRoomSplit:
+//   voices        micVoicesForPage (identity-rules.js): none on a solo call,
+//                 the others with a member picked, all with none
+//   memberPicked  the split names the member's mic voice
+// The transcript's segments are passed whole and in file order: the mic
+// split's `lines` keys are indexes into exactly that list (mic-split.js
+// decideMicSplit, from the same transcript-<stem>.json).
+function roomFacts(dir, stem) {
+    const doc = readRoomSplit(dir, stem);
+    if (!doc) return { voices: [], memberPicked: false };
     const read = (name) => {
         try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; }
     };
-    const split = read(`mic-split-${stem}.json`);
-    if (!split || !split.split) return [];
     const transcript = read(`transcript-${stem}.json`);
     const segments = transcript && Array.isArray(transcript.segments) ? transcript.segments : [];
-    return micVoicesForPage(split, read(`mic-clips-${stem}.json`), segments);
+    return {
+        voices: micVoicesForPage(doc, read(`mic-clips-${stem}.json`), segments),
+        memberPicked: Number.isInteger(doc.split.memberVoiceIndex),
+    };
+}
+
+function readMicVoices(dir, stem) {
+    return roomFacts(dir, stem).voices;
+}
+
+// The room voices to name, as numbers, from the split file alone (no
+// transcript, no clips): the tray's list reads this for every call with a
+// mic-split file each time it is drawn. micVoicesForPage's rule: none on a
+// solo call, else every voice but the member's. [] through readRoomSplit.
+function roomVoiceIndexes(dir, stem) {
+    const doc = readRoomSplit(dir, stem);
+    if (!doc || !Array.isArray(doc.split.voices) || doc.split.solo === true) return [];
+    return doc.split.voices
+        .filter((v) => v && Number.isInteger(v.voiceIndex) && v.voiceIndex !== doc.split.memberVoiceIndex)
+        .map((v) => v.voiceIndex);
+}
+
+// Whether the room side of a call is settled: every room voice to name has an
+// entry in voice-names-<stem>.json, a name or null (left unnamed). The
+// one-guest rule (namingSettled) settles only the call side.
+function roomSettled(dir, stem) {
+    const room = roomVoiceIndexes(dir, stem);
+    if (room.length === 0) return true;
+    const answer = readVoiceNamesAnswer(dir, stem);
+    const answered = new Set((answer && Array.isArray(answer.voices) ? answer.voices : [])
+        .filter((v) => v && Number.isInteger(v.voiceIndex)).map((v) => v.voiceIndex));
+    return room.every((n) => answered.has(n));
+}
+
+// A window may open for naming this call's voices ("Name N voices…"): its
+// naming data is on disk, or it has room voices to name.
+function hasVoicesToName(dir, stem) {
+    return !!readNamingData(dir, stem) || roomVoiceIndexes(dir, stem).length > 0;
 }
 
 // The answer already on file for a capture, if any — read here so the
@@ -283,8 +336,10 @@ function namingSettled(dir, stem) {
 }
 
 // A capture has voices waiting to be named when the server produced naming
-// data for it and its naming is not settled (namingSettled). All of it is
-// files on disk — main.js has no other way to know any of it.
+// data for it and its naming is not settled (namingSettled), or when it has
+// room voices to name that aren't settled (roomSettled, SAA-405 P5 R2c), with
+// or without naming data. All of it is files on disk — main.js has no other
+// way to know any of it.
 function pendingVoiceNamingStems(dir) {
     let files;
     try {
@@ -292,13 +347,17 @@ function pendingVoiceNamingStems(dir) {
     } catch {
         return [];
     }
-    const stems = [];
+    const candidates = new Set();
     for (const file of files) {
-        const m = /^voices-(.+)\.json$/.exec(file);
-        if (!m) continue;
-        const stem = m[1];
-        if (namingSettled(dir, stem)) continue; // answered, or a one-guest call (SAA-255)
+        const m = /^voices-(.+)\.json$/.exec(file) || /^mic-split-(.+)\.json$/.exec(file);
+        if (m) candidates.add(m[1]);
+    }
+    const stems = [];
+    for (const stem of candidates) {
         if (files.includes(`trashed-${stem}.json`)) continue; // in the trash (SAA-154)
+        // The call side: answered, or a one-guest call (SAA-255), settles it.
+        const callPending = files.includes(`voices-${stem}.json`) && !namingSettled(dir, stem);
+        if (!callPending && roomSettled(dir, stem)) continue;
         stems.push(stem);
     }
     stems.sort();
@@ -376,6 +435,11 @@ module.exports = {
     writeVoiceNamesAnswer,
     readNamingData,
     readMicVoices,
+    readRoomSplit,
+    roomFacts,
+    roomVoiceIndexes,
+    roomSettled,
+    hasVoicesToName,
     namingSettled,
     pendingVoiceNamingStems,
     recentPendingVoiceNamingStems,

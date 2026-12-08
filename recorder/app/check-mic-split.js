@@ -21,6 +21,9 @@
 //    on every run: split null when there is none, plus a reason on a failure.
 // E: the naming window's room voices (SAA-405 P5 R2b): identity-rules.js
 //    micVoicesForPage and identity-answer.js readMicVoices, and `heard`.
+// F: the room's voices in the waits, the decision and the tray (R2c):
+//    voice-naming-wait.js, naming-decision.js withRoomVoices, identity-answer.js's
+//    pending list against a fixture folder, and main.js's wiring as written (W).
 // Every name here is invented. Every temporary folder is removed before the
 // run exits, pass or fail, and printed as "temp: <path>". The modules are
 // required inside run(), so on code without them the run fails.
@@ -501,6 +504,7 @@ function run() {
     const doc2 = (memberVoiceIndex, solo = false, voices = [{ voiceIndex: 3, totalSeconds: 30 }, { voiceIndex: 4, totalSeconds: 20 }]) =>
         ({ split: { voices, memberVoiceIndex, solo }, lines: {}, labels: { 3: 'S1', 4: 'S2' } });
     const idsOf = (list) => JSON.stringify(list.map((v) => v.voiceIndex));
+    let e5 = null;
     {
         const got = rules.micVoicesForPage(doc2(3), null, []);
         check('E2 a member is known → every other mic voice, not the member', idsOf(got) === '[4]', idsOf(got));
@@ -533,7 +537,8 @@ function run() {
             segments: [seg('S1', 3, 6), seg('S2', 9, 13), seg('S1', 14, 15), seg('S1', 18, 22), seg('S2', 23, 24), seg('S2', 25, 30)], error: null });
         f.write(`mic-clips-${S1}.json`, { version: 1, stem: S1, input: 'aec', clusters: { S1: ['/c/a1.wav', '/c/a2.wav'], S2: ['/c/b1.wav'] } });
         const w = ms.writeMicSplitFor({ outdir: f.outdir, stem: S1, self: null });
-        const got = answers.readMicVoices(f.outdir, S1, rules.micVoicesForPage);
+        const got = answers.readMicVoices(f.outdir, S1);
+        e5 = { dir: f.outdir, ids: idsOf(got) };
         const byId = Object.fromEntries(got.map((v) => [v.voiceIndex, v]));
         const texts = (v) => JSON.stringify(v ? v.lines.map((l) => l.text) : null);
         console.log(`     file lines: ${JSON.stringify(JSON.parse(fs.readFileSync(path.join(f.outdir, `mic-split-${S1}.json`), 'utf8')).lines)}; split.voices: ${JSON.stringify(w.decision.split.voices)}`);
@@ -546,6 +551,212 @@ function run() {
         check('E7 the lines carry seconds from the transcript (start, end)', byId[3] && byId[3].lines[0].start === 18 && byId[3].lines[0].end === 22,
             JSON.stringify(byId[3] && byId[3].lines[0]));
     }
+
+    // ---- F. The room's voices in the waits, the decision and the tray (R2c) ----
+    const wait = require('./voice-naming-wait.js');
+    const nd = require('./naming-decision.js');
+    {
+        const r = (o) => JSON.stringify(wait.namingReady({ callReadyAtMs: 1000, ...o }));
+        const L = wait.MIC_SPLIT_WAIT_MS;
+        check('F1 the waits: the call side not ready → not ready, mic split or not', r({ callReady: false, micSplitOnDisk: true, nowMs: 1000 }) === '{"ready":false,"capped":false}');
+        check('F2 the call side ready and mic-split-<stem>.json on disk → ready, not capped', r({ callReady: true, micSplitOnDisk: true, nowMs: 1000 }) === '{"ready":true,"capped":false}');
+        check(`F3 the call side ready, no mic split, ${L - 1} ms later → still waiting (the waits hold for the file)`,
+            r({ callReady: true, micSplitOnDisk: false, nowMs: 1000 + L - 1 }) === '{"ready":false,"capped":false}', r({ callReady: true, micSplitOnDisk: false, nowMs: 1000 + L - 1 }));
+        check(`F4 the call side ready, no mic split, ${L} ms (the limit) later → go on, capped`,
+            L === 30000 && r({ callReady: true, micSplitOnDisk: false, nowMs: 1000 + L }) === '{"ready":true,"capped":true}', r({ callReady: true, micSplitOnDisk: false, nowMs: 1000 + L }));
+    }
+    {
+        const allNamed = { voices: [{ voiceIndex: 1, outcome: 'named' }, { voiceIndex: 2, outcome: 'named' }], prompt: false, why: 'all_named' };
+        const picked = nd.withRoomVoices(allNamed, { roomCount: 1, memberPicked: true });
+        check('F5 member picked, every call voice named → no window for the room voices (the decision stands)', picked.prompt === false && picked.why === 'all_named', JSON.stringify(picked));
+        const none = nd.withRoomVoices(allNamed, { roomCount: 2, memberPicked: false });
+        check('F6 no member, room voices to name, the call otherwise answered with no window → asked, why room_voices', none.prompt === true && none.why === 'room_voices', JSON.stringify(none));
+        const asking = { ...allNamed, prompt: true, why: 'voices_left' };
+        check('F7 a decision that already asks, or no room voices → left as it is',
+            nd.withRoomVoices(asking, { roomCount: 2, memberPicked: false }).why === 'voices_left' && nd.withRoomVoices(allNamed, { roomCount: 0, memberPicked: false }).prompt === false);
+    }
+    {
+        const oneVoice = stopMessageForOneVoice();
+        const room = [{ voiceIndex: 3, heard: 'mic', clipPaths: [], seconds: 30, lines: [] }];
+        const out = wait.windowVoices({ namingData: null, stopMessage: oneVoice, micVoices: room });
+        check('F8 the window opened for room voices with no call naming data → no stop message, the voices part is sent',
+            !!out && out.kind === 'voices' && !('message' in out), JSON.stringify(out));
+        check('F9 …and micVoices are sent with an empty call list',
+            !!out && JSON.stringify(out.micVoices) === JSON.stringify(room) && !!out.namingData && Array.isArray(out.namingData.voices) && out.namingData.voices.length === 0, JSON.stringify(out));
+        const plain = wait.windowVoices({ namingData: null, stopMessage: oneVoice, micVoices: [] });
+        const data = { voices: [{ voiceIndex: 1, heard: 'call', clipPaths: [], lines: [] }] };
+        const withData = wait.windowVoices({ namingData: data, stopMessage: null, micVoices: [] });
+        check('F10 no room voices → today\'s call-side message, unchanged (stopMessageFor\'s own string); with naming data, the voices as today',
+            JSON.stringify(plain) === JSON.stringify({ kind: 'stopped', message: 'Only one other voice on this call — nothing to name.' })
+            && withData.kind === 'voices' && withData.namingData === data && withData.micVoices.length === 0, JSON.stringify(plain));
+    }
+    {
+        const v3 = { voiceIndex: 3 }, v4 = { voiceIndex: 4 };
+        const ids = (l) => JSON.stringify(l.map((v) => v.voiceIndex));
+        check('F11 the stop window with a member picked → no room voices (the tray only)', ids(wait.roomVoicesForWindow('stop', { memberPicked: true, voices: [v4] })) === '[]'
+            && ids(wait.roomVoicesForWindow('later', { memberPicked: true, voices: [v4] })) === '[]',
+            ids(wait.roomVoicesForWindow('stop', { memberPicked: true, voices: [v4] })));
+        check('F12 control: the stop window with no member → all; the tray\'s window (voices) with a member → the others',
+            ids(wait.roomVoicesForWindow('stop', { memberPicked: false, voices: [v3, v4] })) === '[3,4]' && ids(wait.roomVoicesForWindow('voices', { memberPicked: true, voices: [v4] })) === '[4]');
+    }
+    {
+        // The tray's list, against one folder of calls (every name invented).
+        const support = tempDir('check-mic-split-room-');
+        const dir = path.join(support, 'recordings');
+        fs.mkdirSync(dir);
+        const put = (name, d) => fs.writeFileSync(path.join(dir, name), JSON.stringify(d));
+        const room = (stem, { member = null, solo = false, voices = [3, 4], labels = true } = {}) => ({
+            version: 1, stem, own_print: false, member_label: member === null ? null : 'S1', member_by: member === null ? null : (solo ? 'solo' : 'print'),
+            split: { voices: voices.map((n) => ({ voiceIndex: n, totalSeconds: 30 })), memberVoiceIndex: member, solo }, lines: {},
+            ...(labels ? { labels: Object.fromEntries(voices.map((n, k) => [String(n), `S${k + 1}`])) } : {}) });
+        const names = (stem, voices) => put(`voice-names-${stem}.json`, { voice_names_version: 1, stem, voices: voices.map(([n, name]) => ({ voiceIndex: n, name })) });
+        const oneGuest = (stem) => put(`identity-${stem}.json`, { self: { name: 'Rowan Example' }, guests: [{ name: 'Ines Guestly' }] });
+        const callVoices = (stem) => put(`voices-${stem}.json`, { stem, voices: [{ voiceIndex: 1, clipPaths: [], lines: [] }, { voiceIndex: 2, clipPaths: [], lines: [] }] });
+        const A = '2026-12-01T10-00-00Z', B = '2026-12-01T11-00-00Z', B2 = '2026-12-01T12-00-00Z', C = '2026-12-01T13-00-00Z',
+            C2 = '2026-12-01T14-00-00Z', D = '2026-12-01T15-00-00Z', E = '2026-12-01T16-00-00Z';
+        put(`mic-split-${A}.json`, room(A));                                          // a 1:1 call, room voices, no member
+        callVoices(B); oneGuest(B); put(`mic-split-${B}.json`, room(B, { member: 3 })); // one guest; room voice 4 unnamed
+        callVoices(B2); oneGuest(B2); put(`mic-split-${B2}.json`, room(B2, { member: 3, solo: true, voices: [3] }));
+        put(`mic-split-${C}.json`, room(C)); names(C, [[3, null], [4, null]]);        // both left unnamed
+        put(`mic-split-${C2}.json`, room(C2)); names(C2, [[3, null]]);                // one still without an entry
+        put(`mic-split-${D}.json`, room(D, { labels: false }));                       // the released app's shape
+        callVoices(E); names(E, [[1, 'Ines Guestly'], [2, null]]); put(`mic-split-${E}.json`, room(E, { member: 3 })); // the stop window's save: call voices only
+        const pending = answers.pendingVoiceNamingStems(dir);
+        const has = (s) => pending.includes(s);
+        console.log(`     pending: ${JSON.stringify(pending)}`);
+        check('F13 room voices to name and no voices-<stem>.json (a 1:1 call) → pending', has(A), JSON.stringify(pending));
+        check('F14 the one-guest rule settles the call side only: one guest, a room voice unnamed → pending; control: one guest, a solo split → not',
+            has(B) && !has(B2), JSON.stringify(pending));
+        check('F15 a room voice settles with an entry in voice-names, a name or null: both left unnamed → not pending; one without an entry → pending',
+            !has(C) && has(C2), JSON.stringify(pending));
+        check('F16 a member-picked call whose save named the call voices only → still pending (its room voice has no entry)', has(E), JSON.stringify(pending));
+        const allNamed = { voices: [], prompt: false, why: 'all_named' };
+        const factsD = answers.roomFacts(dir, D);
+        const factsA = answers.roomFacts(dir, A);
+        check('F17 the released app\'s shape (a split, no labels) → not pending, no window from the tray, no room_voices prompt; control: the same with labels → all three',
+            !has(D) && !answers.hasVoicesToName(dir, D) && nd.withRoomVoices(allNamed, { roomCount: factsD.voices.length, memberPicked: factsD.memberPicked }).prompt === false
+            && has(A) && answers.hasVoicesToName(dir, A) && nd.withRoomVoices(allNamed, { roomCount: factsA.voices.length, memberPicked: factsA.memberPicked }).why === 'room_voices',
+            JSON.stringify({ pending, hasD: answers.hasVoicesToName(dir, D), factsD }));
+        check('F18 the tray may open a room-only call (no naming data, room voices) and not a call with neither',
+            answers.hasVoicesToName(dir, A) && !answers.hasVoicesToName(dir, '2026-12-01T17-00-00Z') && !answers.readNamingData(dir, A));
+        // roomVoiceIndexes (the split file alone) against micVoicesForPage, on
+        // E2-E5's fixtures: the same voices, in the same order.
+        const pairs = [['E2', doc2(3)], ['E3', doc2(null)], ['E4', doc2(3, true, [{ voiceIndex: 3, totalSeconds: 40 }])], ['E4b', doc2(null, true, [{ voiceIndex: 3, totalSeconds: 40 }])]]
+            .map(([name, d], k) => {
+                const stem = `2026-12-02T1${k}-00-00Z`;
+                put(`mic-split-${stem}.json`, { version: 1, stem, ...d });
+                return [name, JSON.stringify(answers.roomVoiceIndexes(dir, stem)), idsOf(rules.micVoicesForPage(d, null, []))];
+            });
+        pairs.push(['E5', e5 ? JSON.stringify(answers.roomVoiceIndexes(e5.dir, S1)) : null, e5 ? e5.ids : 'no E5']);
+        check('F19 roomVoiceIndexes gives exactly micVoicesForPage\'s voices, in the same order, on E2, E3, E4, E4b and E5\'s fixtures',
+            pairs.every(([, a, b]) => a === b), JSON.stringify(pairs));
+        console.log(`     ${pairs.map(([n, a, b]) => `${n} ${a}/${b}`).join('  ')}`);
+        // roomSettled on E5's call, against what readMicVoices (the window's
+        // list, transcript and clips read) would give: no answer, one voice
+        // answered, both answered.
+        if (e5) {
+            const viaWindow = () => {
+                const a = answers.readVoiceNamesAnswer(e5.dir, S1);
+                const got = new Set((a ? a.voices : []).map((v) => v.voiceIndex));
+                return answers.readMicVoices(e5.dir, S1).every((v) => got.has(v.voiceIndex));
+            };
+            const seen = [];
+            for (const voices of [null, [[3, null]], [[3, null], [4, 'Ines Guestly']]]) {
+                if (voices) fs.writeFileSync(path.join(e5.dir, `voice-names-${S1}.json`), JSON.stringify({ voice_names_version: 1, stem: S1, voices: voices.map(([n, name]) => ({ voiceIndex: n, name })) }));
+                seen.push([answers.roomSettled(e5.dir, S1), viaWindow()]);
+            }
+            check('F20 roomSettled (the split file alone) answers as the window\'s list would on E5\'s call: none, one, both answered',
+                JSON.stringify(seen) === '[[false,false],[false,false],[true,true]]', JSON.stringify(seen));
+        } else check('F20 roomSettled on E5\'s call', false, 'E5 did not run');
+
+        // The tray's window (mode 'voices') on a room-only call with no member:
+        // beginNamingDataWait's tick, its calls in its order (W2 holds main.js
+        // to them), on a clock that steps by its poll, until it sends or stops
+        // at its cap. The poll and the cap are read from main.js as written.
+        const mainText = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+        const msOf = (name) => { const m = new RegExp(`const ${name} = ([0-9 *]+);`).exec(mainText); return m ? m[1].split('*').reduce((a, b) => a * Number(b.trim()), 1) : null; };
+        const POLL = msOf('VOICE_NAMING_POLL_MS');
+        const CAP = msOf('VOICE_NAMING_WAIT_CAP_MS');
+        const sidecar = (stem) => { try { return JSON.parse(fs.readFileSync(path.join(dir, `pipeline-${stem}.json`), 'utf8')); } catch { return null; } };
+        const runWait = (stem, mode) => {
+            const startedAt = 0;
+            let callReadyAtMs = null;
+            for (let now = 0; ; now += POLL) {
+                const data = rules.namingDataForPage(answers.readNamingData(dir, stem));
+                const stopMessage = data ? null : wait.stopMessageFor(sidecar(stem));
+                const callReady = !!data || !!stopMessage;
+                if (callReady && callReadyAtMs === null) callReadyAtMs = now;
+                const ready = wait.namingReady({ mode, callReady, roomToName: answers.roomVoiceIndexes(dir, stem).length > 0,
+                    micSplitOnDisk: fs.existsSync(path.join(dir, `mic-split-${stem}.json`)), callReadyAtMs, nowMs: now });
+                if (ready.ready) {
+                    const room = ready.capped ? [] : wait.roomVoicesForWindow(mode, answers.roomFacts(dir, stem));
+                    const out = wait.windowVoices({ namingData: data, stopMessage, micVoices: room });
+                    if (out && out.kind === 'voices') return { atMs: now, sent: 'identity:voices', namingData: out.namingData, micVoices: out.micVoices.map((v) => ({ voiceIndex: v.voiceIndex, heard: v.heard })) };
+                    if (out) return { atMs: now, sent: 'identity:voices-stopped', message: out.message };
+                    return { atMs: now, sent: null };
+                }
+                if (now - startedAt > CAP) return { atMs: now, sent: null, stopped: 'cap' };
+            }
+        };
+        put(`pipeline-${A}.json`, { pipeline: 'capture', steps: { classify: { state: 'ok' }, diarize: { state: 'ok', detail: { voices_found: 1, naming_data: false } } } });
+        const viaTray = runWait(A, 'voices');
+        console.log(`     tray, room-only, pipeline record says one voice: ${JSON.stringify(viaTray)}`);
+        check('F21 the tray\'s window on a room-only call, no member: identity:voices with an empty call list and both room voices, at the first tick',
+            POLL === 3000 && viaTray.sent === 'identity:voices' && viaTray.atMs === 0 && JSON.stringify(viaTray.namingData) === '{"voices":[]}'
+            && JSON.stringify(viaTray.micVoices) === '[{"voiceIndex":3,"heard":"mic"},{"voiceIndex":4,"heard":"mic"}]', JSON.stringify(viaTray));
+        const F = '2026-12-01T18-00-00Z';
+        put(`mic-split-${F}.json`, room(F));
+        const noRecord = runWait(F, 'voices');
+        console.log(`     tray, room-only, no pipeline record (no stop message): ${JSON.stringify(noRecord)}`);
+        check('F22 the same call with no pipeline record (no stop message): the tray\'s window still sends identity:voices with the room voices at the first tick',
+            CAP === 15 * 60 * 1000 && noRecord.sent === 'identity:voices' && noRecord.atMs === 0 && JSON.stringify(noRecord.namingData) === '{"voices":[]}'
+            && JSON.stringify(noRecord.micVoices) === '[{"voiceIndex":3,"heard":"mic"},{"voiceIndex":4,"heard":"mic"}]', JSON.stringify(noRecord));
+        // An older call: naming data, no mic-split file at all (processed before R2b).
+        const G = '2026-12-01T19-00-00Z';
+        callVoices(G);
+        const older = runWait(G, 'voices');
+        const olderStop = runWait(G, 'stop');
+        console.log(`     tray, older call (naming data, no mic-split file): ${JSON.stringify({ atMs: older.atMs, sent: older.sent, call: older.namingData && older.namingData.voices.length, micVoices: older.micVoices })}`);
+        console.log(`     control, the stop window on that call: ${JSON.stringify({ atMs: olderStop.atMs, sent: olderStop.sent, micVoices: olderStop.micVoices })}`);
+        check('F23 an older call with naming data and no mic-split file, from the tray → identity:voices at the first tick, not after 30 s; control: the stop window waits its 30 s',
+            older.sent === 'identity:voices' && older.atMs === 0 && older.namingData.voices.length === 2 && older.micVoices.length === 0
+            && olderStop.sent === 'identity:voices' && olderStop.atMs === 30000, JSON.stringify({ older, olderStop }));
+    }
+    {
+        // main.js's wiring: each function, as written there.
+        const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+        const bodyOf = (name) => { const m = new RegExp(`\\nfunction ${name}\\([^)]*\\) \\{\\n[\\s\\S]*?\\n\\}\\n`).exec(main); return m ? m[0] : ''; };
+        const flow = bodyOf('flowPoll');
+        check('W1 flowPoll: naming is in only through namingReady, with mic-split-<stem>.json and the time the call side was first ready',
+            /const ready = namingReady\(\{ mode: 'stop', callReady, micSplitOnDisk: fs\.existsSync\(path\.join\(OUTDIR, `mic-split-\$\{stem\}\.json`\)\),\s*callReadyAtMs: entry\.callReadyAtMs, nowMs: Date\.now\(\) \}\);\s*if \(!ready\.ready\) continue;/.test(flow)
+            && /flowStep\(\{ type: 'naming', token: w\.token \}\);/.test(flow) && (flow.match(/type: 'naming'/g) || []).length === 1, flow.slice(0, 200));
+        const wait2 = bodyOf('beginNamingDataWait');
+        check('W2 beginNamingDataWait: namingReady with the window\'s mode and its room voices to name, the room voices by its mode, windowVoices decides what is sent; never only `if (data)`',
+            /namingReady\(\{ mode: identityWindow\.mode, callReady, roomToName: roomVoiceIndexes\(OUTDIR, capture\.stem\)\.length > 0,\s*micSplitOnDisk: fs\.existsSync\(path\.join\(OUTDIR, `mic-split-\$\{capture\.stem\}\.json`\)\), callReadyAtMs, nowMs: Date\.now\(\) \}\);/.test(wait2)
+            && wait2.includes('roomVoicesForWindow(identityWindow.mode, roomFacts(OUTDIR, capture.stem))')
+            && wait2.includes('windowVoices({ namingData: data, stopMessage, micVoices: room })') && !wait2.includes('if (data) {')
+            && wait2.includes("send('identity:voices', { namingData: out.namingData, diarize: readDiarizeVoices(capture.stem), micVoices: out.micVoices })"), wait2.slice(0, 200));
+        const decide = bodyOf('decideForCapture');
+        check('W3 decideForCapture: withRoomVoices from roomFacts (none when the wait ran out), before the decision is kept and logged',
+            decide.includes('namingDecision.withRoomVoices(decision, { roomCount: room.voices.length, memberPicked: room.memberPicked })')
+            && decide.indexOf('withRoomVoices') < decide.indexOf('entry.decision = decision') && decide.includes('entry.micSplitCapped ?'), decide.slice(0, 200));
+        // Only the stop window waits for the mic split (namingReady's mode), so
+        // the stop flow's window must be the one with mode 'stop', and no other.
+        const showStop = bodyOf('showStopWindow');
+        const reopenModes = [...main.matchAll(/showReopenedIdentityWindow\(win, capture, '([a-z]+)'/g)].map((m) => m[1]);
+        check('W5 the stop flow\'s window is opened with mode \'stop\' (showStopWindow), the reopened ones with correct, later and voices, and nothing sets identityWindow.mode after',
+            /identityWindow = \{ win, capture, mode: 'stop', /.test(showStop) && (main.match(/identityWindow = \{[^}]*mode: 'stop'/g) || []).length === 1
+            && JSON.stringify(reopenModes) === '["correct","later","voices"]' && !/identityWindow\.mode = /.test(main),
+            JSON.stringify({ stop: /mode: 'stop'/.test(showStop), reopenModes }));
+        const reopen = bodyOf('reopenVoiceNaming');
+        check('W4 reopenVoiceNaming: refused only with neither naming data nor room voices (hasVoicesToName)',
+            reopen.includes('if (!hasVoicesToName(OUTDIR, stem)) {') && !reopen.includes('if (!readNamingData(OUTDIR, stem))'), reopen.slice(0, 200));
+    }
+}
+
+// The capture pipeline's one-voice message, as stopMessageFor gives it.
+function stopMessageForOneVoice() {
+    return require('./voice-naming-wait.js').stopMessageFor({ pipeline: 'capture', steps: { classify: { state: 'ok' }, diarize: { state: 'ok', detail: { voices_found: 1 } } } });
 }
 
 main();

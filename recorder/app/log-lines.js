@@ -78,7 +78,7 @@ function inviteeNamesFailedLine(stem, err) {
 // The naming decision at stop (SAA-260 step 5): answered with no window, or
 // asked, why (naming-decision.js's fixed words), and the voices as counts. A
 // reason outside the fixed set is logged as "other".
-const DECISION_WHYS = ['all_named', 'no_voices', 'prints_off', 'scope_unknown', 'voices_left', 'self_unknown', 'no_name', 'answer_failed'];
+const DECISION_WHYS = ['all_named', 'no_voices', 'prints_off', 'scope_unknown', 'voices_left', 'self_unknown', 'no_name', 'answer_failed', 'room_voices'];
 function namingDecisionLine(stem, auto, why, voices) {
     const list = Array.isArray(voices) ? voices : [];
     const count = (o) => list.filter((v) => v && v.outcome === o).length;

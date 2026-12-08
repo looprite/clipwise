@@ -962,6 +962,13 @@ function writeVoices(outdir, talk, { plant = false, noClip = [], vecs = null } =
     });
     fs.writeFileSync(path.join(outdir, `diarize-${STEM}.json`), JSON.stringify({ voices: talk.map((s, i) => ({ voiceIndex: i + 1, totalSeconds: s, ...emb, ...(vecs ? { embedding: vecs[i] } : {}) })), segments: [] }));
     fs.writeFileSync(path.join(outdir, `voices-${STEM}.json`), JSON.stringify({ voices, ...emb }));
+    writeNoMicSplit(outdir);
+}
+// What a pipeline exit writes since SAA-405 P5 R2b when the mic split found no
+// split (mic-split.js micSplitFileDoc): the waits hold for this file (R2c), so
+// a fixture that stands for a finished pipeline writes it with the naming data.
+function writeNoMicSplit(outdir) {
+    fs.writeFileSync(path.join(outdir, `mic-split-${STEM}.json`), JSON.stringify({ version: 1, stem: STEM, own_print: false, member_label: null, member_by: null, split: null, lines: {} }));
 }
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 
@@ -1594,6 +1601,7 @@ async function runFixture(fx, n, ctx) {
             sidecar.steps.diarize = fx.diarizeOutcome;
             pipelineWritten = JSON.stringify(sidecar, null, 2) + '\n';
             fs.writeFileSync(sidecarPath, pipelineWritten);
+            writeNoMicSplit(outdir);
             const shown = await waitFor(async () => {
                 const text = await ev(`__check.q('#voices-finding') ? __check.q('#voices-finding').textContent.trim() : null`);
                 return text === fx.expectVoicesMessage ? text : false;

@@ -20,7 +20,7 @@ const path = require('path');
 // the files its answers live in (identity-answer.js, main.js's only).
 const {
     IDENTITY_WINDOW, contentHeightFor, selfNameFrom,
-    buildAnswerDoc, answerChanged, answerForPage, namingDataForPage, micVoicesForPage, correctsFor,
+    buildAnswerDoc, answerChanged, answerForPage, namingDataForPage, correctsFor,
     CALENDAR_PREVIEW_WAIT_MS, calendarPrefillFrom, calendarPreviewBody, calendarPreviewRecordFrom, calendarInviteesFrom, buildInviteeNamesDoc,
     buildVoiceNamesDoc, assignVoice, peopleField, addPerson, answerGuests,
 } = require('./identity-rules.js');
@@ -28,10 +28,10 @@ const {
     writeAnswer, readAnswer, writeInviteeNames, writeCalendarPreview, writeVoiceDecision, readVoiceDecision, removeVoiceDecision,
     writeLaterMarker, readLaterMarker, deleteLaterMarker,
     recentPendingIdentityStems,
-    writeVoiceNamesAnswer, readNamingData, readMicVoices, recentPendingVoiceNamingStems,
+    writeVoiceNamesAnswer, readNamingData, roomFacts, roomVoiceIndexes, hasVoicesToName, recentPendingVoiceNamingStems,
     readVoiceNamesAnswer, mostRecentNamedStem, mostRecentCaptureStem,
 } = require('./identity-answer.js');
-const { stopMessageFor } = require('./voice-naming-wait.js');
+const { stopMessageFor, MIC_SPLIT_WAIT_MS, namingReady, roomVoicesForWindow, windowVoices } = require('./voice-naming-wait.js');
 // What state a capture is in (SAA-199), for Recent meetings' Save transcript
 // and trash, and the server job poll.
 const {
@@ -1834,14 +1834,15 @@ function reopenIdentityPrompt(stem) {
 // SAA-255): the window in voices mode, with the saved answer's people as chips
 // (none if the call was skipped) and the voice rows. opts.rename: the call's
 // voices were named before, so the save may overwrite or clear a name
-// (voice-names.ts applyVoiceNames). The naming data must already be on disk:
-// a menu bar item never opens a window with nothing in it.
+// (voice-names.ts applyVoiceNames). The naming data, or room voices to name
+// (SAA-405 P5 R2c, hasVoicesToName), must already be on disk: a menu bar item
+// never opens a window with nothing in it.
 function reopenVoiceNaming(stem, opts = {}) {
     if (identityWindow) {
         try { identityWindow.win.show(); app.focus({ steal: true }); } catch {}
         return;
     }
-    if (!readNamingData(OUTDIR, stem)) {
+    if (!hasVoicesToName(OUTDIR, stem)) {
         console.error(`voice-names: no naming data for ${stem} — nothing to reopen`);
         notify('naming-reopen-data-missing', 'Clipwise: could not reopen naming',
             `Naming the voices on ${stem} could not be reopened — the naming data is missing.`);
@@ -4679,15 +4680,26 @@ function flowStep(event) {
 // Every VOICE_NAMING_POLL_MS while a capture waits, at each stop, and at wake:
 // a waiting capture's naming data is in once voices-<stem>.json is on disk or
 // the pipeline's record says there will be none (the two tests the window's
-// own wait uses), then the wait's clock is checked. Wall-clock time, so a
-// sleep counts towards the cap.
+// own wait uses), and mic-split-<stem>.json is on disk or MIC_SPLIT_WAIT_MS
+// has passed since that was first seen (namingReady, SAA-405 P5 R2c); then the
+// wait's clock is checked. Wall-clock time, so a sleep counts towards the cap.
 function flowPoll() {
     for (const w of flowState.waiting.slice()) {
         if (w.naming) continue;
         const entry = flowCaptures.get(w.token);
         if (!entry) continue;
         const stem = entry.capture.stem;
-        if (readNamingData(OUTDIR, stem) || stopMessageFor(readPipelineSidecar(OUTDIR, stem))) flowStep({ type: 'naming', token: w.token });
+        const callReady = !!(readNamingData(OUTDIR, stem) || stopMessageFor(readPipelineSidecar(OUTDIR, stem)));
+        if (callReady && !Number.isFinite(entry.callReadyAtMs)) entry.callReadyAtMs = Date.now();
+        const ready = namingReady({ mode: 'stop', callReady, micSplitOnDisk: fs.existsSync(path.join(OUTDIR, `mic-split-${stem}.json`)),
+            callReadyAtMs: entry.callReadyAtMs, nowMs: Date.now() });
+        if (!ready.ready) continue;
+        if (ready.capped) {
+            // Carry on as before, with no room voices: decideForCapture reads none.
+            entry.micSplitCapped = true;
+            console.error(`[clipwise-recorder] prompt-flow ${stem}: no mic split after ${MIC_SPLIT_WAIT_MS / 1000}s, going on without room voices`);
+        }
+        flowStep({ type: 'naming', token: w.token });
     }
     flowStep({ type: 'tick' });
     if (flowState.waiting.length === 0 && flowTimer) {
@@ -4828,6 +4840,10 @@ function decideForCapture(entry) {
         console.error(`[clipwise-recorder] naming-decision ${capture.stem}: could not decide (${err.code || err.name}), asking`);
         decision = { voices: [], prompt: true, why: 'decide_failed' };
     }
+    // Room voices to name and no member picked: asked, so "This is me" can be
+    // answered (SAA-405 P5 R2c). None when the mic split's wait ran out.
+    const room = entry.micSplitCapped ? { voices: [], memberPicked: false } : roomFacts(OUTDIR, capture.stem);
+    decision = namingDecision.withRoomVoices(decision, { roomCount: room.voices.length, memberPicked: room.memberPicked });
     entry.decision = decision;
     try { namingDecision.logDecision(voicePrints(), capture.stem, decision); } catch (err) {
         console.error(`[clipwise-recorder] naming-decision ${capture.stem}: decision lines not written (${err.code || err.name})`);
@@ -5022,9 +5038,18 @@ function readDiarizeVoices(stem) {
 // there will be none, and why; the page shows that in place of "Finding
 // voices…". Neither closes the window: Save never waits for voices, and voices
 // not ready by then stay pending for the tray (pendingVoiceNamingStems).
+//
+// The room's voices (SAA-405 P5 R2c): in the stop window the call side being
+// ready isn't enough; mic-split-<stem>.json is waited for too, for at most
+// MIC_SPLIT_WAIT_MS from then, and past that the window goes on with none. Any
+// other window (a call processed earlier) waits for nothing more, and room
+// voices to name are enough on their own (namingReady). Which room
+// voices this window gets (roomVoicesForWindow) and what is sent
+// (windowVoices) are voice-naming-wait.js's.
 function beginNamingDataWait(capture) {
     if (!identityWindow || identityWindow.pollTimer) return;
     const startedAt = Date.now();
+    let callReadyAtMs = null;
     const tick = () => {
         if (!identityWindow || identityWindow.capture.token !== capture.token) return;
         const stop = () => {
@@ -5034,18 +5059,22 @@ function beginNamingDataWait(capture) {
         // Only the fields the voice rows use (namingDataForPage), whatever else
         // the file holds.
         const data = namingDataForPage(readNamingData(OUTDIR, capture.stem));
-        if (data) {
+        const stopMessage = data ? null : stopMessageFor(readPipelineSidecar(OUTDIR, capture.stem));
+        const callReady = !!data || !!stopMessage;
+        if (callReady && callReadyAtMs === null) callReadyAtMs = Date.now();
+        const ready = namingReady({ mode: identityWindow.mode, callReady, roomToName: roomVoiceIndexes(OUTDIR, capture.stem).length > 0,
+            micSplitOnDisk: fs.existsSync(path.join(OUTDIR, `mic-split-${capture.stem}.json`)), callReadyAtMs, nowMs: Date.now() });
+        if (ready.ready) {
             stop();
-            // micVoices: the room's voices (SAA-405 P5 R2b), which the page
-            // ignores until the window groups them (R3).
-            identityWindow.win.webContents.send('identity:voices', { namingData: data, diarize: readDiarizeVoices(capture.stem),
-                micVoices: readMicVoices(OUTDIR, capture.stem, micVoicesForPage) });
-            return;
-        }
-        const stopMessage = stopMessageFor(readPipelineSidecar(OUTDIR, capture.stem));
-        if (stopMessage) {
-            stop();
-            identityWindow.win.webContents.send('identity:voices-stopped', { message: stopMessage });
+            // micVoices: the room's voices, which the page ignores until the
+            // window groups them (R3).
+            const room = ready.capped ? [] : roomVoicesForWindow(identityWindow.mode, roomFacts(OUTDIR, capture.stem));
+            const out = windowVoices({ namingData: data, stopMessage, micVoices: room });
+            if (out && out.kind === 'voices') {
+                identityWindow.win.webContents.send('identity:voices', { namingData: out.namingData, diarize: readDiarizeVoices(capture.stem), micVoices: out.micVoices });
+            } else if (out) {
+                identityWindow.win.webContents.send('identity:voices-stopped', { message: out.message });
+            }
             return;
         }
         if (Date.now() - startedAt > VOICE_NAMING_WAIT_CAP_MS) stop();

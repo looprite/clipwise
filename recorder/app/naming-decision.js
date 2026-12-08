@@ -203,4 +203,17 @@ function logDecision(store, stem, decision, now = () => new Date()) {
     return { lines: lines.length };
 }
 
-module.exports = { CUTOFF, MARGIN, SOUND_ALIKE, soundAlikePeople, decideNaming, planAutoAnswer, logDecision };
+// The room's voices (SAA-405 P5 R2c, decided 12-08): a call that would be
+// answered with no window is asked anyway when it has room voices to name and
+// no member was picked, so "This is me" can be answered (why room_voices).
+// With a member picked its room voices go to the tray's list only, and the
+// decision stands. A decision that already asks is left as it is.
+//   roomCount     room voices to name (micVoicesForPage's list)
+//   memberPicked  mic-split-<stem>.json names the member's mic voice
+function withRoomVoices(decision, { roomCount, memberPicked }) {
+    if (!decision || decision.prompt) return decision;
+    if (!(roomCount > 0) || memberPicked) return decision;
+    return { ...decision, prompt: true, why: 'room_voices' };
+}
+
+module.exports = { CUTOFF, MARGIN, SOUND_ALIKE, soundAlikePeople, decideNaming, planAutoAnswer, logDecision, withRoomVoices };
