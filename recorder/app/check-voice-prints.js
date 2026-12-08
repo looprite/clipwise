@@ -1115,6 +1115,39 @@ function main() {
             JSON.stringify({ r, before, after, last, counted, r2, c2 })];
     });
 
+    // --- SAA-405 R5: the member's own print's row reads "<name> (you)" --------
+    // What the row must read: "<name> (you)" for a usable name, "You" for none.
+    // Invented names only.
+    const SELF_NAMED = [['Rowan Testwell', 'Rowan Testwell (you)'], ['  Rowan Testwell ', 'Rowan Testwell (you)']];
+    const SELF_UNNAMED = [null, undefined, '', '   ', 'rowan.testwell@example.test', 42];
+    const selfLabelMisses = (label) => [
+        ...SELF_NAMED.filter(([n, want]) => label(n) !== want).map(([n]) => JSON.stringify(n)),
+        ...SELF_UNNAMED.filter((n) => label(n) !== 'You').map((n) => String(JSON.stringify(n))),
+    ];
+    add('82. the own print\'s row (page): "<name> (you)" for a usable name; "You" for none, an empty, a blank or an email-address name, never " (you)" alone; the rule is identity-rules.js usableHostName, loaded by the page before its script; the row still has no checkbox or Delete', () => {
+        const m = /\n( *)function selfLabel\([\s\S]*?\n\1\}\n/.exec(PAGE);
+        if (!m) return [false, 'selfLabel not found in voice-prints-page.js'];
+        const rules = require('./identity-rules.js');
+        // Shown on every run: what the rule gives for these inputs.
+        console.log(`     usableHostName: ${['Rowan Testwell', '', '   ', 'a@b.com', undefined].map((n) => `${n === undefined ? 'undefined' : JSON.stringify(n)} -> ${JSON.stringify(rules.usableHostName(n))}`).join(', ')}`);
+        const selfLabel = new Function('window', `${m[0]}\nreturn selfLabel;`)({ identityRules: rules });
+        const misses = selfLabelMisses(selfLabel);
+        // Controls: the same test is false on a label with no name in it, and
+        // on one with no usable-name guard.
+        const controls = selfLabelMisses(() => 'You').length > 0 && selfLabelMisses((n) => `${n} (you)`).length > 0;
+        const at = (s) => HTML.indexOf(`<script src="${s}"></script>`);
+        const wired = PAGE.includes('if (self) row(selfLabel(data.selfName), self.count, null);')
+            && at('people-name.js') >= 0 && at('people-name.js') < at('identity-rules.js') && at('identity-rules.js') < at('voice-prints-page.js');
+        return [misses.length === 0 && controls && wired, JSON.stringify({ misses, controls, wired })];
+    });
+    add('83. main.js (text): the window\'s one send carries selfName from readSelfName() (identity-self.json)', () => {
+        const at = SRC.indexOf('function sendVoicePrintsData() {');
+        const body = at >= 0 ? SRC.slice(at, SRC.indexOf('\n}\n', at)) : '';
+        const ok = body.includes("voicePrintsWindow.webContents.send('voice-prints:data', { ...data, selfName: readSelfName() });")
+            && (body.match(/webContents\.send\(/g) || []).length === 1;
+        return [ok, `${body.length} chars`];
+    });
+
     for (const [name, fn] of cases) {
         const needsModule = !/^(2[2-5]|39|4[0-2]|5[1-4]|64|6[7-8]|7[0-2])\./.test(name);
         if (needsModule && !mod) { check(name, false, why); continue; }

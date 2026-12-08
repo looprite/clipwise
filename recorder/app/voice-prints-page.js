@@ -89,6 +89,15 @@ function renderSelbar() {
   }
 }
 
+// The member's own print's row (SAA-405 R5): their name and "(you)", as the
+// identity window's "Recorded by <name> (you)" line, with that line's rule for
+// a usable name (identity-rules.js usableHostName: not blank, no "@"). With
+// none, "You", never " (you)" alone. check-voice-prints.js runs this copy.
+function selfLabel(selfName) {
+  const name = window.identityRules.usableHostName(selfName);
+  return name ? `${name} (you)` : 'You';
+}
+
 function render(data) {
   lastData = data;
   drawStatement(data && data.statement, data && data.advice);
@@ -108,7 +117,7 @@ function render(data) {
   const row = (label, count, personId) => {
     const r = document.createElement('div');
     r.className = 'row';
-    // A person's print can be checked; "You" has no checkbox and no Delete.
+    // A person's print can be checked; the member's own has no checkbox and no Delete.
     if (personId) {
       const box = document.createElement('input');
       box.type = 'checkbox';
@@ -135,7 +144,7 @@ function render(data) {
     }
     list.appendChild(r);
   };
-  if (self) row('You', self.count, null);
+  if (self) row(selfLabel(data.selfName), self.count, null);
   for (const p of people) row(p.name || 'Someone (no name kept)', p.count, p.personId);
   if (!self && people.length === 0) {
     const e = document.createElement('div');

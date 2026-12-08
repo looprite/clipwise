@@ -1522,7 +1522,10 @@ function sendVoicePrintsData() {
     } catch (err) {
         console.error(`[clipwise-recorder] voice prints: could not read the store (${err.code || err.name})`);
     }
-    voicePrintsWindow.webContents.send('voice-prints:data', data);
+    // The member's name for their own print's row (SAA-405 R5), the copy the
+    // identity window last saved from the account (identity-self.json). No
+    // network here; with none saved, the page shows "You".
+    voicePrintsWindow.webContents.send('voice-prints:data', { ...data, selfName: readSelfName() });
 }
 
 function openVoicePrintsWindow() {

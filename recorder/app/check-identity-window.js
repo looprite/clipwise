@@ -756,7 +756,15 @@ const HARDENED_PAGES = [
     { page: 'meetings.html', foreign: 'voice-prints:ready',
         good: `typeof filterRows === 'function' && filterRows([{ scope: 'work' }, { scope: null }], 'work').length === 1 && document.querySelectorAll('#view button').length === 2` },
     { page: 'voice-prints.html', foreign: 'identity:skip',
-        good: `typeof render === 'function' && (render({ enabled: false }), document.querySelector('#on').hidden === false)` },
+        good: `typeof render === 'function' && (render({ enabled: false }), document.querySelector('#on').hidden === false)`,
+        // SAA-405 R5: the own print's row drawn in the real window, with a saved
+        // name and with none, so the page is shown to load identity-rules.js
+        // under its policy. Invented name.
+        labels: [
+            { selfName: 'Rowan Testwell', want: 'Rowan Testwell (you)' },
+            { selfName: null, want: 'You' },
+        ].map(({ selfName, want }) => ({ want,
+            expr: `(render({ enabled: true, profiles: { self: { count: 27 }, people: [] }, selfName: ${JSON.stringify(selfName)} }), document.querySelector('#list .who').firstChild.textContent)` })) },
     // Gate 1, item 2: the admin's list. Drawn from lines given here, no server.
     { page: 'team-notice.html', foreign: 'voice-prints:ready',
         good: `typeof render === 'function' && (render({ heading: 'Current notice: version 1', lines: ['a@x.test, member: not yet'] }), document.querySelectorAll('#list li').length === 1 && document.querySelector('#list li').textContent === 'a@x.test, member: not yet')` },
@@ -778,6 +786,10 @@ async function hardeningChecks(port, getLog, t) {
         try {
             const good = !!(await waitFor(() => page.evaluate(p.good), 8000));
             check(t(`${p.page}: its own script ran (known-good action)`), good);
+            for (const l of p.labels || []) {
+                const got = await page.evaluate(l.expr).catch((err) => `threw ${err && err.message}`);
+                check(t(`${p.page}: the own print's row reads ${JSON.stringify(l.want)} (${JSON.stringify(got)})`), good && got === l.want);
+            }
             const kinds = await page.evaluate('[typeof require, typeof process, typeof module]');
             check(t(`${p.page}: require, process and module are undefined (${JSON.stringify(kinds)})`),
                 good && JSON.stringify(kinds) === '["undefined","undefined","undefined"]');
