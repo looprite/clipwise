@@ -291,7 +291,9 @@ function run() {
         const f = vpFolder();
         callFiles(f, S1, { solo: true, ownPrint: false, memberLabel: 'S1', memberBy: 'solo', ticked: true });
         const r = f.vp.ingestHostPrint(S1);
-        check('C3 bootstrap: no print, solo, box ticked → nothing taken', r === 'skipped_mic_shared' && f.vp.load().self === null, r);
+        // R6 (SAA-405 P5, decision 7): the skip retired with the box. An old
+        // answer saying the mic was shared no longer stops the solo rule.
+        check('C3 bootstrap: no print, solo, an old answer with mic_shared: true → the host print is taken (the skip is gone)', r === 'ingested' && !!f.vp.load().self && f.vp.load().self.count === 1, r);
     }
     {
         const f = vpFolder();
@@ -344,7 +346,7 @@ function run() {
         const f = withPrint();
         callFiles(f, S2, { solo: false, ownPrint: true, memberLabel: 'S1', memberBy: 'print', ticked: true });
         const r = f.vp.ingestHostPrint(S2);
-        check('C8 P6: with a print, box ticked → nothing taken (the skip stays until the box goes)', r === 'skipped_mic_shared' && f.vp.load().self.count === 1, r);
+        check('C8 P6: with a print, an old answer with mic_shared: true → the matched cluster is taken (the skip is gone)', r === 'ingested_mic_cluster' && f.vp.load().self.count === 2, r);
     }
     {
         const f = vpFolder();

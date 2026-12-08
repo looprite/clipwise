@@ -11,9 +11,10 @@
 // unrelated. Cases 22-25 read main.js and build-app.sh as text: they show the
 // wiring is there, not that it runs. Cases 26-34 run the removal of each
 // diarize file's per-voice embedding while prints are off (SAA-243 item 7)
-// against temporary folders, with files the shape diarize writes. Cases 43-47
-// run the mic box's two effects on the member's own print (SAA-260 11-07): a
-// shared call's host print skipped, and a call's contribution removed. The module
+// against temporary folders, with files the shape diarize writes. Cases 43-45
+// show the mic box's two effects on the member's own print retired (SAA-405 P5
+// R6): an old shared call's host print is taken, and nothing removes a call's
+// contribution. The module
 // is required inside main(), so on code without it every case is reported as a
 // FAIL.
 
@@ -564,17 +565,18 @@ function main() {
         return [ok, reasons.join(', ')];
     });
 
-    // The mic box (SAA-260 11-07): a call whose answer says someone else spoke
-    // into the member's mic gives nothing to the member's own print.
+    // The mic box retired (SAA-405 P5 R6, decision 7): an old answer saying
+    // someone else spoke into the member's mic no longer stops the own print,
+    // and nothing takes a call's contribution out again.
     const sharedAnswer = (fx, stem, micShared) => fx.write(`identity-${stem}.json`, { self: { name: 'Check Host' }, guests: [{ name: 'Ann Example' }], ...(micShared ? { mic_shared: true } : {}) });
-    add('43. on, a host print from a call whose answer says the mic was shared is deleted and not taken into `self`', () => {
+    add('43. on, a host print from a call whose old answer says the mic was shared is taken into `self` like any other (the skip is gone)', () => {
         const fx = fixture();
         const vp = on(fx);
         const f = path.join(fx.outdir, `host-print-${STEM1}.json`);
         sharedAnswer(fx, STEM1, true);
         ownPrintFiles(fx, STEM1, SELF);
         const r = vp.ingestHostPrint(STEM1);
-        return [r === 'skipped_mic_shared' && !fs.existsSync(f) && vp.load().self === null, r];
+        return [r === 'ingested' && !fs.existsSync(f) && !!vp.load().self && vp.load().self.count === 1, r];
     });
     add('44. control: the same call answered without it is taken into `self`', () => {
         const fx = fixture();
@@ -584,33 +586,11 @@ function main() {
         const r = vp.ingestHostPrint(STEM1);
         return [r === 'ingested' && vp.load().self && vp.load().self.count === 1, r];
     });
-    add('45. removing one call\'s own-print contribution (a correction that ticks the box) leaves the other calls\'; the print is their mean again', () => {
-        const fx = fixture();
-        const vp = on(fx);
-        const other = plus(SELF, vector(9, 0.2));
-        ownPrintFiles(fx, STEM1, vector(44));
-        vp.ingestHostPrint(STEM1);
-        ownPrintFiles(fx, STEM2, other);
-        vp.ingestHostPrint(STEM2);
-        const before = vp.load().self.count;
-        const removed = vp.removeSelfContribution(STEM1);
-        const self = vp.load().self;
-        return [before === 2 && removed === 1 && self.count === 1 && self.sources[0].stem === STEM2 && mod.cosine(self.embedding, other) > 0.9999,
-            JSON.stringify({ before, removed, count: self.count, stems: self.sources.map((s) => s.stem) })];
-    });
-    add('46. removing the only contribution leaves no own print; a second removal and an unknown call remove nothing', () => {
-        const fx = fixture();
-        const vp = on(fx);
-        ownPrintFiles(fx, STEM1, SELF);
-        vp.ingestHostPrint(STEM1);
-        const got = [vp.removeSelfContribution(STEM1), vp.removeSelfContribution(STEM1), vp.removeSelfContribution(STEM3)];
-        return [JSON.stringify(got) === '[1,0,0]' && vp.load().self === null, JSON.stringify(got)];
-    });
-    add('47. with no store (prints off, or nothing kept yet), the removal reads and writes nothing', () => {
-        const fx = fixture();
-        const vp = open(fx);
-        const r = vp.removeSelfContribution(STEM1);
-        return [r === 0 && !fs.existsSync(vp.dir), String(r)];
+    add('45. the own-print removal is gone: voice-prints.js exports no removeSelfContribution, and main.js calls none and logs no "mic shared — removed"', () => {
+        const vp = open(fixture());
+        const gone = typeof vp.removeSelfContribution === 'undefined'
+            && !/removeSelfContribution|voicePrintsMicShared|mic shared — removed/.test(SRC);
+        return [gone, Object.keys(vp).filter((k) => /Self|self/.test(k)).join(',') || '(none)'];
     });
 
     // --- SAA-275 part 1: several prints deleted at once -----------------------

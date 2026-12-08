@@ -20,7 +20,7 @@ const path = require('path');
 // the files its answers live in (identity-answer.js, main.js's only).
 const {
     IDENTITY_WINDOW, contentHeightFor, selfNameFrom,
-    buildAnswerDoc, answerChanged, answerForPage, namingDataForPage, correctsFor,
+    buildAnswerDoc, answerChanged, carriedMicShared, answerForPage, namingDataForPage, correctsFor,
     CALENDAR_PREVIEW_WAIT_MS, calendarPrefillFrom, calendarPreviewBody, calendarPreviewRecordFrom, calendarInviteesFrom, buildInviteeNamesDoc,
     buildVoiceNamesDoc, assignVoice, peopleField, addPerson, answerGuests,
 } = require('./identity-rules.js');
@@ -1458,21 +1458,6 @@ function voicePrintsAfterSend(stem, people) {
         sendVoicePrintsData();
     } catch (err) {
         console.error(`[clipwise-recorder] voice prints ${stem}: enrolment failed (${err.code || err.name})`);
-    }
-}
-
-// An answer saying someone else spoke into the member's mic (SAA-260 11-07):
-// that call's contribution to the member's own print comes out, whenever it
-// was taken (a pipeline that finished before the answer, or a correction that
-// ticks the box later). A host print still waiting is skipped by
-// ingestHostPrint itself, which reads the same answer.
-function voicePrintsMicShared(stem) {
-    try {
-        const removed = voicePrints().removeSelfContribution(stem);
-        console.error(`[clipwise-recorder] voice prints ${stem}: mic shared — removed ${removed} own-print contribution(s)`);
-        sendVoicePrintsData();
-    } catch (err) {
-        console.error(`[clipwise-recorder] voice prints ${stem}: own-print removal failed (${err.code || err.name})`);
     }
 }
 
@@ -5328,9 +5313,10 @@ function registerIdentityIpc() {
     //   stop, later  the answer is written (and invitee names typed for
     //                addresses, stop only, SAA-221)
     //   correct      a correction of the saved answer is written (SAA-258)
-    //   voices       a correction only if a chip, the scope or the mic box
-    //                changed; with no saved answer (the call was skipped), an
-    //                answer only if it names anyone, a scope or a shared mic
+    //   voices       a correction only if a chip or the scope changed; with
+    //                no saved answer (the call was skipped), an answer only if
+    //                it names anyone or a scope
+    // The mic is the saved answer's (carriedMicShared, R6): never set by Save.
     // Rows the member didn't touch are saved as null, which settles the naming
     // (decided 2026-11-01).
     ipcMain.on('identity:submit', (_event, payload) => {
@@ -5340,19 +5326,21 @@ function registerIdentityIpc() {
         const guests = guestsFromPage(payload.guests);
         // SAA-170: no default. Only a button actually active counts.
         const scope = payload.scope === 'personal' || payload.scope === 'work' ? payload.scope : null;
-        // "Someone else spoke into my mic" (SAA-260 11-07): ticked or not.
-        const micShared = payload.micShared === true;
         const selfName = identityWindow.selfName !== undefined ? identityWindow.selfName : readSelfName();
         const saved = readAnswer(OUTDIR, capture.stem);
+        // The mic as saved (SAA-405 P5 R6): the box is gone, and the page sends
+        // nothing for it. A new answer is never shared; a saved true is carried
+        // forward, so a correction never names an old shared call's mic lines.
+        const micShared = carriedMicShared(saved);
         let writeIdentity = true;
         let corrects;
         if (mode === 'correct' || (mode === 'voices' && saved)) {
-            writeIdentity = mode === 'correct' || answerChanged(saved, guests, scope, micShared);
+            writeIdentity = mode === 'correct' || answerChanged(saved, guests, scope);
             // A correction corrects the answer the server holds, which is not
             // always the one on disk (correctsFor, SAA-258).
             if (writeIdentity) corrects = correctsFor(saved, (readUploadEntry(capture.stem) || {}).identityAcceptedAt || null);
         } else if (mode === 'voices') {
-            writeIdentity = guests.length > 0 || scope !== null || micShared;
+            writeIdentity = guests.length > 0 || scope !== null;
         }
         let wrote = false;
 
@@ -5383,7 +5371,6 @@ function registerIdentityIpc() {
                 // Answered now, deferred or not (SAA-197): a marker left from an
                 // earlier close no longer describes this capture.
                 deleteLaterMarker(OUTDIR, capture.stem);
-                if (micShared) voicePrintsMicShared(capture.stem);
             } catch (err) {
                 // The answer is lost; the capture is not. Say so where it can be
                 // read rather than pretending it was written.
@@ -5392,7 +5379,7 @@ function registerIdentityIpc() {
                     `Who was on ${capture.stem} could not be written — the recording is unidentified.`);
             }
         } else {
-            console.error(`[clipwise-recorder] identity ${capture.stem}: people, scope and mic unchanged — no correction sent`);
+            console.error(`[clipwise-recorder] identity ${capture.stem}: people and scope unchanged — no correction sent`);
         }
 
         // "This is me" (SAA-405 P5 R4): the member's own voice among the room's,

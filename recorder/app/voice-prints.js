@@ -19,9 +19,8 @@
 //                  profile is { name, embedding, count, sources: [{ stem,
 //                  voice, vec }] }: embedding is the normalised mean of its
 //                  sources' normalised vectors, count is how many there are.
-//                  self is the member's own print, from diarize's
-//                  host-print-<stem>.json, never from a call whose answer
-//                  says someone else spoke into the member's mic
+//                  self is the member's own print, from the call's mic
+//                  (ingestHostPrint: solo or print calls only)
 //   scores.jsonl   the matcher's log (voice-match.js) and the naming
 //                  decisions (naming-decision.js logDecision, SAA-260 step 5),
 //                  plain: person ids, scores, stems and fixed words only,
@@ -416,21 +415,9 @@ function createVoicePrints({ supportDir, outdir, encrypt, decrypt, now = () => n
         return removeAllOff({ stem, skip });
     }
 
-    // Whether the capture's answer says someone else spoke into the member's
-    // mic (SAA-260 11-07): identity-<stem>.json's mic_shared, true only. An
-    // answer that is missing or cannot be read says nothing.
-    function micSharedFor(stem) {
-        try {
-            const identity = readJsonIn(outdir, `identity-${stem}.json`);
-            return !!identity && identity.mic_shared === true;
-        } catch {
-            return false;
-        }
-    }
-
     // This capture's contribution to the member's own print, into `self`
-    // (SAA-405 P6, decided 12-06). With the box unticked, a call adds only when
-    // mic-split-<stem>.json says one of:
+    // (SAA-405 P6, decided 12-06). A call adds only when mic-split-<stem>.json
+    // says one of:
     //   solo      one mic cluster, none under 15 s: that cluster's embedding
     //             from mic-diarize-<stem>.json, or, while there is no print yet
     //             (not counting this capture's own contribution), diarize's
@@ -439,10 +426,10 @@ function createVoicePrints({ supportDir, outdir, encrypt, decrypt, now = () => n
     //             or more clusters, or one with any under 15 s): that cluster's
     //             embedding
     // Nothing else adds. Either way host-print-<stem>.json is deleted. While
-    // off nothing is taken, and the file is only deleted. On a call whose
-    // answer says the mic was shared nothing is taken (SAA-260 11-07, kept
-    // until the box goes).
-    // -> 'none' | 'deleted_off' | 'skipped_mic_shared' | 'skipped_not_solo' |
+    // off nothing is taken, and the file is only deleted. The answer's
+    // mic_shared is not read: its skip retired with the box (SAA-405 P5 R6,
+    // decision 7), so an old shared call first finished now adds by these rules.
+    // -> 'none' | 'deleted_off' | 'skipped_not_solo' |
     //    'skipped_no_member' | 'ingested' | 'ingested_mic_cluster' | 'unreadable' | 'bad_stem'
     function ingestHostPrint(stem) {
         if (!STEM.test(stem)) return 'bad_stem';
@@ -454,7 +441,6 @@ function createVoicePrints({ supportDir, outdir, encrypt, decrypt, now = () => n
             return result;
         };
         if (!isEnabled()) return fs.existsSync(file) ? done('deleted_off') : 'none';
-        if (micSharedFor(stem)) return done('skipped_mic_shared');
         let split = null;
         try { split = readJsonIn(outdir, `mic-split-${stem}.json`); } catch {}
         const store = load();
@@ -628,23 +614,6 @@ function createVoicePrints({ supportDir, outdir, encrypt, decrypt, now = () => n
         return { contributions: changed, scoreLines: lines.length - kept.length, tallied };
     }
 
-    // One capture's contribution to the member's own print, taken out: an
-    // answer, first or a correction, that says the mic was shared (SAA-260
-    // 11-07). The other captures' contributions stay. With no store, nothing is
-    // read or written. -> how many contributions were removed (0 or 1).
-    function removeSelfContribution(stem) {
-        if (!STEM.test(stem) || !fs.existsSync(profilesPath)) return 0;
-        const store = load();
-        if (!store.self) return 0;
-        const before = store.self.sources.length;
-        store.self.sources = store.self.sources.filter((s) => s.stem !== stem);
-        const removed = before - store.self.sources.length;
-        if (removed === 0) return 0;
-        store.self = store.self.sources.length ? withTotals(store.self) : null;
-        save(store);
-        return removed;
-    }
-
     // For the opt-in screen: who has a print, by the last confirmed name.
     function listProfiles() {
         if (!fs.existsSync(profilesPath)) return { self: null, people: [] };
@@ -673,7 +642,7 @@ function createVoicePrints({ supportDir, outdir, encrypt, decrypt, now = () => n
     return {
         dir, settingPath, profilesPath, scoresPath, tallyPath,
         setting, isEnabled, enable, disable, removeWhileOff, load, ingestHostPrint, enrolFromMapping,
-        deleteProfile, deleteProfiles, removeRecording, removeSelfContribution, listProfiles, matchProfiles, appendScoreLines, readScoreLines,
+        deleteProfile, deleteProfiles, removeRecording, listProfiles, matchProfiles, appendScoreLines, readScoreLines,
     };
 }
 

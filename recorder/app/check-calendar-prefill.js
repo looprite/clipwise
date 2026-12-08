@@ -405,26 +405,40 @@ checkFn('a: control: the same scan finds an @ planted in a copy', () => {
         return [JSON.stringify(got) === JSON.stringify([true, true, true, true, true]), JSON.stringify(got)];
     });
 }
-// The mic box (SAA-260 11-07): written as mic_shared: true when ticked, never
-// as false; counted as a change on its own.
-checkFn('a: a ticked mic box writes mic_shared: true', () => {
+// mic_shared (SAA-260 11-07): written as true when given true, never as false.
+// The box is gone (SAA-405 P5 R6): main.js gives it only carriedMicShared(saved).
+checkFn('a: mic_shared given true writes mic_shared: true', () => {
     const doc = ia.buildAnswerDoc({ stem: 's', recordingId: 'r', guests: [{ name: 'Ann Example' }], selfName: HOST, scope: 'work', micShared: true });
     return [doc.mic_shared === true, JSON.stringify(doc)];
 });
-checkFn('a: control: an unticked box, or none given, writes no mic_shared key at all', () => {
+checkFn('a: control: false, or none given, writes no mic_shared key at all', () => {
     const docs = [false, undefined, 'yes'].map((micShared) => ia.buildAnswerDoc({ stem: 's', recordingId: 'r', guests: [], selfName: HOST, scope: 'work', micShared }));
     return [docs.every((d) => !Object.prototype.hasOwnProperty.call(d, 'mic_shared')), JSON.stringify(docs)];
 });
 {
     const saved = { guests: [{ name: 'Ann Example', personId: P1 }], scope: 'work' };
     const savedShared = { ...saved, mic_shared: true };
-    checkFn('a: ticking the mic box alone, or unticking it alone, is a change', () => {
-        const got = [ia.answerChanged(saved, saved.guests, 'work', true), ia.answerChanged(savedShared, saved.guests, 'work', false)];
-        return [JSON.stringify(got) === JSON.stringify([true, true]), JSON.stringify(got)];
+    // R6 guard 4: the mic only from the saved answer, true only when it says true.
+    checkFn('a: carriedMicShared: null, {} and mic_shared "yes" or false carry false; mic_shared: true carries true', () => {
+        const got = [null, undefined, {}, { mic_shared: 'yes' }, { mic_shared: false }, savedShared].map((s) => ia.carriedMicShared(s));
+        return [JSON.stringify(got) === JSON.stringify([false, false, false, false, false, true]), JSON.stringify(got)];
     });
-    checkFn('a: control: the box as saved, ticked or not, is no change', () => {
-        const got = [ia.answerChanged(saved, saved.guests, 'work', false), ia.answerChanged(savedShared, saved.guests, 'work', true)];
+    checkFn('a: main.js (text): identity:submit takes the mic from carriedMicShared(saved) and never reads payload.micShared', () => {
+        const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+        const at = main.indexOf("ipcMain.on('identity:submit'");
+        const handler = at >= 0 ? main.slice(at, main.indexOf('ipcMain.on(', at + 10)) : '';
+        const ok = /const micShared = carriedMicShared\(saved\);/.test(handler) && !/payload\.micShared/.test(main)
+            && /writeIdentityAnswer\(capture, \{ guests, selfName, scope, corrects, micShared \}\)/.test(handler);
+        return [ok, (handler.match(/.*micShared.*/g) || []).map((l) => l.trim()).join(' | ')];
+    });
+    // R6 guard 3 (pure half): nothing on the page changes the mic, so it is no change.
+    checkFn('a: answerChanged ignores the mic: a saved mic_shared: true with the same people and scope is no change', () => {
+        const got = [ia.answerChanged(savedShared, saved.guests, 'work'), ia.answerChanged(saved, saved.guests, 'work')];
         return [JSON.stringify(got) === JSON.stringify([false, false]), JSON.stringify(got)];
+    });
+    checkFn('a: control: a saved mic_shared: true with another scope is a change', () => {
+        const got = ia.answerChanged(savedShared, saved.guests, 'personal');
+        return [got === true, JSON.stringify(got)];
     });
     checkFn('a: control: the page is given mic_shared as saved (answerForPage)', () => {
         return [ia.answerForPage(savedShared).mic_shared === true, JSON.stringify(ia.answerForPage(savedShared))];

@@ -36,7 +36,8 @@
 //              to no voice (unmarked). Time in under-15 s and bleed segments is
 //              nobody's, so it lowers every voice's share. Solo: every mic line
 //              is the member's.
-// The server decides what to do with it (MIC_VOICE_NAMING, the mic box).
+// The server decides what to do with it (MIC_VOICE_NAMING, and a stored
+// mic_shared on an answer from before R6).
 //
 // Known limits, accepted as today's:
 //   - Under solo, mic lines made of far-end echo still get the member's name.

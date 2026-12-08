@@ -123,9 +123,8 @@ When recording starts, a notification says **Recording — let everyone know** a
 
 1. **People.** Type in **Add people — type a name**. Name only the people on the other end of the call. You don't need to add yourself. Names from your calendar and **Recent:** suggestions may already be filled in. Remove anyone who wasn't there.
 2. **Personal or work?** Pick **Work** or **Personal**. Clipwise sometimes guesses from the app, and then says so; change it if it's wrong. Your personal calls are never shared with your team, and Claude leaves them out unless you ask for them.
-3. **Someone else spoke into my mic.** Tick this if someone beside you talked during the call, for example someone in the same room. Clipwise then won't credit your mic's words to you, and won't learn anyone's voice from that call. Don't add that person under People. Name only the people on the other end.
-4. **Voices on the call.** On calls with several people, Clipwise may still be finding the voices. You can save now; Clipwise asks you to name the voices later from the menu bar (**Name N voices…**).
-5. Click **Save**.
+3. **Voices on the call.** On calls with several people, Clipwise may still be finding the voices. You can save now; Clipwise asks you to name the voices later from the menu bar (**Name N voices…**).
+4. Click **Save**.
 
 **If you don't answer:**
 
@@ -140,7 +139,7 @@ Open **Recent meetings…** from the menu bar. It lists the past seven days; old
 - **Save transcript** saves it as a file.
 - **Fix names** appears on calls with several voices and lets you name or rename them.
 - **⋯** (More actions) opens a menu:
-  - **Change attendees…** reopens the "Who was on this call?" window with your saved answer. Change the people, Work or Personal, or the **Someone else spoke into my mic** box, then click **Save**. **Cancel** changes nothing. It only appears on calls you answered.
+  - **Change attendees…** reopens the "Who was on this call?" window with your saved answer. Change the people or Work or Personal, then click **Save**. **Cancel** changes nothing. It only appears on calls you answered.
   - **Move to trash**.
 
 ## 9. Recognize voices (optional)

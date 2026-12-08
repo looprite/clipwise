@@ -95,12 +95,7 @@
 //   #voices-finding            FINDING until the voices are ready, or the
 //                              reason there will be none (main.js
 //                              identity:voices-stopped, stopMessageFor)
-//   #mic-shared                "Someone else spoke into my mic"
 //   #recorded-by, #skip, #save
-//
-// A fixture with plantSelf writes a voice-prints store encrypted by the
-// wrapper's own safeStorage (CHECK_MODE=encrypt), and reads it back the same
-// way (CHECK_MODE=decrypt), as main.js encrypts it.
 //
 //   node check-identity-window.js
 //   CHECK_FIXTURE=group6 node check-identity-window.js      one fixture only
@@ -218,7 +213,7 @@ const FIXTURES = [
         preview: { matched: true, title: 'Weekly sync', named: ['Ann Example', 'Bob Sample', 'Dana Lee'], unnamed: ['eve@example.test'], eventId: 'evt-check-group6' },
         voices: 'late', talk: [1080, 660], plantEmbedding: true,
         expectNudge: 'shown',
-        expectMicOpen: false,
+        expectNoMicBox: true,
         expectMicShared: false,
         drive: [
             { pick: 'Cy', id: P.cy },
@@ -496,65 +491,49 @@ const FIXTURES = [
         expectNoScopePicked: true,
         expectGuests: [],
     },
-    // The mic box (SAA-260 11-07 items 6 and 7). At a stop, ticked: the answer
-    // and the POST carry mic_shared: true. Prints are off, so there is no store
-    // and nothing to take out of it.
+    // The mic box is gone (SAA-405 P5 R6). Change attendees… on an answer saved
+    // with mic_shared: true (from before R6), one guest added: the window has no
+    // box, and the correction carries mic_shared: true forward, so the server
+    // keeps the call's mic lines unnamed (guards 1 and 2).
     {
-        name: 'micStop',
-        preview: { matched: true, title: 'Sync', named: ['Ann Example', 'Bob Sample'], unnamed: [] },
-        voices: 'none',
-        expectMicOpen: false,
-        drive: [{ mic: true }],
-        expectGuests: [{ name: 'Ann Example' }, { name: 'Bob Sample' }],
-        expectMicShared: true,
-        expectMicLog: 0,
-    },
-    // Change attendees… on an answer saved with the box ticked: it opens
-    // ticked; unticked, the correction carries no mic_shared, which the server
-    // reads as not shared (the stored answer is replaced whole).
-    {
-        name: 'micCorrectUntick',
+        name: 'micCorrectKeep',
         open: 'correct',
         preview: null,
         saved: {
-            identity_version: 2, recording_id: 'CHECK-WINDOW-MU', stem: STEM, answered_at: '2026-11-01T15:44:00.000Z',
+            identity_version: 2, recording_id: 'CHECK-WINDOW-MK', stem: STEM, answered_at: '2026-11-01T15:44:00.000Z',
             self: { name: HOST, source: 'account_display_name' },
             guests: [{ name: 'Ann Example', personId: P.ann }],
             scope: 'work',
             mic_shared: true,
         },
         voices: 'none',
-        expectMicOpen: true,
-        drive: [{ mic: false }],
-        expectGuests: [{ name: 'Ann Example', personId: P.ann }],
+        expectNoMicBox: true,
+        drive: [{ type: 'Fin Taylor' }],
+        expectGuests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Fin Taylor' }],
         expectCorrects: '2026-11-01T15:44:00.000Z',
-        expectMicShared: false,
+        expectMicShared: true,
     },
-    // Name voices on a saved answer, prints on, the member's own print holding
-    // this call and an earlier one. Ticking the box alone is a change: a
-    // correction is written, and this call's contribution comes out of the
-    // print; the earlier call's stays.
+    // Name voices on an answer saved with mic_shared: true, people and scope
+    // untouched: no box, and the mic is no change, so no correction is written
+    // (guards 1 and 3).
     {
-        name: 'micVoicesTick',
+        name: 'micVoicesKeep',
         open: 'voices',
-        printsOn: true,
-        plantSelf: [STEM, '2026-10-30T09-00-00Z'],
         preview: null,
         saved: {
             identity_version: 2, recording_id: 'CHECK-WINDOW-MV', stem: STEM, answered_at: '2026-11-01T15:45:00.000Z',
             self: { name: HOST, source: 'account_display_name' },
             guests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Bob Sample', personId: P.bob }],
             scope: 'work',
+            mic_shared: true,
         },
         voices: 'ready', talk: [900, 400],
-        expectMicOpen: false,
-        drive: [{ mic: true }],
+        expectNoMicBox: true,
+        drive: [],
+        expectIdentityUnchanged: true,
+        expectNoCorrectionLog: true,
         expectGuests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Bob Sample', personId: P.bob }],
-        expectCorrects: '2026-11-01T15:45:00.000Z',
         expectVoiceNames: [{ voiceIndex: 1, name: null }, { voiceIndex: 2, name: null }],
-        expectMicShared: true,
-        expectMicLog: 1,
-        expectSelfAfter: ['2026-10-30T09-00-00Z'],
     },
     // Diarize finishes after the window is up and finds fewer than two voices,
     // or cannot run: the voices part says so instead of waiting to the cap.
@@ -1205,14 +1184,6 @@ function wrapperCrypt(ctx, mode, file, { json = null, out = null } = {}) {
     });
     return r.status;
 }
-function readStore(ctx, file) {
-    const out = path.join(ctx.root, `store-read-${Date.now()}.json`);
-    const status = wrapperCrypt(ctx, 'decrypt', file, { out });
-    const doc = status === 0 ? readJson(out) : null;
-    fs.rmSync(out, { force: true });
-    return doc;
-}
-
 function keychainHas(item) {
     return spawnSync('security', ['find-generic-password', '-s', item], { encoding: 'utf8' }).status === 0;
 }
@@ -1249,16 +1220,7 @@ async function runFixture(fx, n, ctx) {
         fs.mkdirSync(vpDir, { recursive: true, mode: 0o700 });
         fs.writeFileSync(path.join(vpDir, 'setting.json'), JSON.stringify({ enabled: true, statementVersion: STATEMENT_VERSION, consentedAt: new Date().toISOString() }) + '\n', { mode: 0o600 });
     }
-    // A store whose own print has a contribution from each stem in plantSelf.
     const storeFile = path.join(support, 'voice-prints', 'profiles.json');
-    if (fx.plantSelf) {
-        const vecs = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-        const sources = fx.plantSelf.map((stem, i) => ({ stem, vec: vecs[i], seconds: 10 }));
-        const sum = [0, 1, 2].map((d) => sources.reduce((s, x) => s + x.vec[d], 0));
-        const len = Math.sqrt(sum.reduce((s, x) => s + x * x, 0));
-        const store = { version: 1, self: { sources, embedding: sum.map((x) => x / len), count: sources.length }, people: {} };
-        wrapperCrypt(ctx, 'encrypt', storeFile, { json: JSON.stringify(store) });
-    }
     // SAA-260 step 5: people's prints, each from one earlier call, so the
     // naming decision has someone to rank this capture's voices against.
     if (fx.plantPeople) {
@@ -1570,17 +1532,11 @@ async function runFixture(fx, n, ctx) {
         check(t(`the footer reads "${wantFooter}"`), footer === wantFooter, JSON.stringify(footer));
         check(t('the footer never says "Voice 1 is you"'), !/Voice 1 is you/.test(footer || ''), JSON.stringify(footer));
 
-        // SAA-260 11-07 item 6: the mic box, unticked at a stop, and as saved
-        // when an answer is reopened.
-        if (fx.expectMicOpen !== undefined) {
-            const box = await ev(`(() => { const b = __check.q('#mic-shared'); return b ? { checked: b.checked, label: b.closest('label') ? b.closest('label').textContent.trim() : null } : null; })()`);
-            check(t(`the window has the box "Someone else spoke into my mic", ${fx.expectMicOpen ? 'ticked, as saved' : 'unticked'}`),
-                !!box && box.label === 'Someone else spoke into my mic' && box.checked === fx.expectMicOpen, JSON.stringify(box));
-        }
-        if (fx.plantSelf) {
-            const planted = readStore(ctx, storeFile);
-            check(t(`control: the planted store reads back through the wrapper's safeStorage with own-print contributions from ${JSON.stringify(fx.plantSelf)}`),
-                !!planted && JSON.stringify(planted.self.sources.map((s) => s.stem)) === JSON.stringify(fx.plantSelf), JSON.stringify(planted && planted.self));
+        // SAA-405 P5 R6 guard 1: the mic box is gone from every window.
+        if (fx.expectNoMicBox) {
+            const box = await ev(`(() => ({ input: !!__check.q('#mic-shared'), section: !!__check.q('#mic-section'), checkbox: __check.qa('input[type=checkbox]').length, text: /spoke into my mic/i.test(document.body.innerText) }))()`);
+            check(t('the window has no "Someone else spoke into my mic" box'),
+                !!box && !box.input && !box.section && box.checkbox === 0 && !box.text, JSON.stringify(box));
         }
 
         if (fx.preview) {
@@ -1690,9 +1646,6 @@ async function runFixture(fx, n, ctx) {
                     const after = await ev(`(() => { const c = __check.q('${sel}'); return c ? { named: !!c.dataset.named, add: !!c.querySelector('.add-name') } : null; })()`);
                     check(t(`control: once named, ${step.nameAddress}'s chip does not show "· add name"`), !!after && after.named && !after.add, JSON.stringify(after));
                 }
-            } else if (step.mic !== undefined) {
-                const now = await ev(`(() => { const b = __check.q('#mic-shared'); if (!b) return null; if (b.checked !== ${!!step.mic}) b.click(); return b.checked; })()`);
-                check(t(`clicking the mic box ${step.mic ? 'ticks' : 'unticks'} it`), now === !!step.mic, JSON.stringify(now));
             } else if (step.showLarge) {
                 await ev(`__check.q('#show-large').click()`);
                 await pause(300);
@@ -1991,6 +1944,11 @@ async function runFixture(fx, n, ctx) {
             saved = readJson(identityFile);
             check(t('with no chip changed, Save leaves the saved answer as it was (no correction sent)'),
                 JSON.stringify(saved) === JSON.stringify(fx.saved), JSON.stringify(saved));
+            if (fx.expectNoCorrectionLog) {
+                const line = `[clipwise-recorder] identity ${STEM}: people and scope unchanged — no correction sent`;
+                check(t('main.js logs "people and scope unchanged — no correction sent": the saved mic_shared is no change'), log.includes(line),
+                    log.split('\n').filter((l) => l.includes(`identity ${STEM}`)).join(' | '));
+            }
         } else {
             saved = await waitFor(() => {
                 const d = readJson(identityFile);
@@ -2065,30 +2023,17 @@ async function runFixture(fx, n, ctx) {
         if (fx.expectCorrects) {
             check(t('POST /captures carries the correction (corrects)'), !!post && post.identity.corrects === fx.expectCorrects, JSON.stringify(post && post.identity));
         }
-        // SAA-260 11-07 item 6: mic_shared: true only when ticked; absent, never
-        // false, when not.
+        // SAA-405 P5 R6 guard 2: a saved mic_shared: true is carried forward by
+        // a correction; a new answer never carries it (absent, never false).
         if (fx.expectMicShared !== undefined) {
             const has = (d) => !!d && Object.prototype.hasOwnProperty.call(d, 'mic_shared');
             if (fx.expectMicShared) {
-                check(t('the answer file carries mic_shared: true'), !!saved && saved.mic_shared === true, JSON.stringify(saved));
-                check(t('POST /captures carries mic_shared: true'), !!post && post.identity.mic_shared === true, JSON.stringify(post && post.identity));
+                check(t('the correction\'s answer file carries the saved mic_shared: true forward'), !!saved && saved.mic_shared === true, JSON.stringify(saved));
+                check(t('POST /captures carries the saved mic_shared: true forward'), !!post && post.identity.mic_shared === true, JSON.stringify(post && post.identity));
             } else {
-                check(t('control: with the box unticked, neither the answer file nor POST /captures carries mic_shared'),
+                check(t('control: a new answer: neither the answer file nor POST /captures carries mic_shared'),
                     !!saved && !has(saved) && !!post && !has(post.identity), JSON.stringify({ saved, identity: post && post.identity }));
             }
-        }
-        // SAA-260 11-07 item 7: an answer with the box ticked takes that call's
-        // contribution out of the member's own print.
-        if (fx.expectMicLog !== undefined) {
-            const line = `[clipwise-recorder] voice prints ${STEM}: mic shared — removed ${fx.expectMicLog} own-print contribution(s)`;
-            check(t(`main.js logs "${line.replace('[clipwise-recorder] ', '')}"`), log.includes(line),
-                log.split('\n').filter((l) => /voice prints/.test(l)).join(' | '));
-        }
-        if (fx.expectSelfAfter) {
-            const after = readStore(ctx, storeFile);
-            check(t(`the member's own print keeps only ${JSON.stringify(fx.expectSelfAfter)}: this call's contribution is gone`),
-                !!after && !!after.self && JSON.stringify(after.self.sources.map((s) => s.stem)) === JSON.stringify(fx.expectSelfAfter) && after.self.count === fx.expectSelfAfter.length,
-                JSON.stringify(after && after.self));
         }
         if (fx.expectVoiceNames) {
             const vpost = await waitFor(() => stub.posts.find((p) => p.voiceNames) || false, 10000);
