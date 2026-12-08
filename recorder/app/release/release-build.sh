@@ -19,11 +19,13 @@
 #      pinned Electron version, npm ci in server, a clean worktree
 #   5  checks: check-test-identity.sh, then every check of the 12-02 list under
 #      the Node each needs, check-mic-split, check-prompt-panel, the server
-#      checks that cover the pipeline files the app ships, and diarize's
-#      --check-mic-split against the diarize this worktree builds (the same
+#      checks that cover the pipeline files the app ships (check-mic-clips
+#      included), and diarize's --check-mic-split, --check-clip-exclusion,
+#      --check-host-print-path and --check-sidecar-embedding against the
+#      diarize this worktree builds (the same
 #      swift build build-app.sh runs in step 7, which then reuses it)
 #   6  --checks-only stops here: "checks only, no app built (diarize compiled for
-#      its check)"
+#      its checks)"
 #   7  build-app.sh, build-info, the bundle against the worktree, notarize.sh,
 #      stapler, codesign, spctl, the release zip unpacked, check-release-zip.sh
 #   8  the zip, .dmg and ffmpeg source copied to ~/clipwise-release/<version>/,
@@ -229,10 +231,10 @@ say "origin refs/heads/main: $REMOTE_MAIN"
 if [ "$REMOTE_MAIN" != "$COMMIT" ]; then say "the commit is not origin/main"; stop 1; fi
 record "origin/main (ls-remote)" "$REMOTE_MAIN"
 
-for t in xcrun gh meson ninja git node npm shasum cmp ditto; do
+for t in xcrun gh meson ninja git node npm shasum cmp ditto ffmpeg; do
     if ! command -v "$t" > /dev/null; then say "missing tool: $t"; stop 1; fi
 done
-record "tools" "xcrun gh meson ninja present"
+record "tools" "xcrun gh meson ninja present; ffmpeg (check-mic-clips test tones): $(command -v ffmpeg)"
 
 if [ ! -x "$NODE22" ]; then say "no Node 22 at $NODE22 (server engines: node >=22 <23)"; stop 1; fi
 NODE22_VERSION="$("$NODE22" --version)"
@@ -333,18 +335,21 @@ check check-prompt-panel 0 node check-prompt-panel.js
 # The server files the app ships (build-app.sh: capture-cli, capture-recover,
 # classify-capture, voice-clips, trash-marker). check-assign-voice imports
 # voice-clips.ts; check-early-sidecar reads capture-cli.ts and voice-clips.ts;
-# check-mic-only runs capture-cli.ts's runMicOnly (SAA-405 P2);
+# check-mic-only runs capture-cli.ts's runMicOnly (SAA-405 P2); check-mic-clips
+# runs mic-clips.ts, which capture-cli.ts imports (SAA-405 P5 R2a), with test
+# tones made by the ffmpeg on PATH;
 # check-identity-window above runs capture-recover.ts's unfinishedCaptures. No
 # database: DATABASE_URL is unset for each.
 cd "$SERVER"
 check server-check-assign-voice 0 env -u DATABASE_URL "$NODE22" node_modules/.bin/tsx src/pipeline/check-assign-voice.ts
 check server-check-early-sidecar 0 env -u DATABASE_URL "$NODE22" node_modules/.bin/tsx src/pipeline/check-early-sidecar.ts
 check server-check-mic-only 0 env -u DATABASE_URL "$NODE22" node_modules/.bin/tsx src/pipeline/check-mic-only.ts
+check server-check-mic-clips 0 env -u DATABASE_URL -u FFMPEG_BIN "$NODE22" node_modules/.bin/tsx src/pipeline/check-mic-clips.ts
 cd "$APPDIR"
 
 # The diarize binary the app ships (SAA-405 P1): built here with build-app.sh's
 # own command, so the binary checked is the one step 7 bundles (build-app.sh's
-# swift build finds it up to date). --check-mic-split needs no models or audio.
+# swift build finds it up to date). None of its checks needs models or audio.
 begin 5 diarize-build
 run swift build -c release --package-path "$WT/recorder/diarize"
 DIARIZE_BIN="$WT/recorder/diarize/.build/release/diarize"
@@ -352,6 +357,9 @@ if [ ! -x "$DIARIZE_BIN" ]; then say "no diarize binary at $DIARIZE_BIN"; stop 1
 say "built: $DIARIZE_BIN"
 record "diarize build" "swift build -c release --package-path recorder/diarize: exit 0"
 check diarize-check-mic-split 0 "$DIARIZE_BIN" --check-mic-split
+check diarize-check-clip-exclusion 0 "$DIARIZE_BIN" --check-clip-exclusion
+check diarize-check-host-print-path 0 "$DIARIZE_BIN" --check-host-print-path
+check diarize-check-sidecar-embedding 0 "$DIARIZE_BIN" --check-sidecar-embedding
 
 record "known, not run" "check-capture-sign-in under plain Node 26.11.1 fails 2 cases (decision 6): 'two matching GETs on two connections opened together: onCode runs once, and both replies are 200'; 'two-connection repeat: onRepeat runs exactly once, given nothing'"
 record "not run (need a database)" "server check-trash (lib/trash-marker.ts) and check-access (classify-capture.ts, capture routes) write rows to a database"
@@ -359,8 +367,8 @@ record "not run (need a database)" "server check-trash (lib/trash-marker.ts) and
 # --- 6. --checks-only ---------------------------------------------------------
 
 if [ "$MODE" = checks-only ]; then
-    echo "checks only, no app built (diarize compiled for its check)"
-    record "build" "none: checks only, no app built (diarize compiled for its check)"
+    echo "checks only, no app built (diarize compiled for its checks)"
+    record "build" "none: checks only, no app built (diarize compiled for its checks)"
     BLOCK_FILE="$RUN_DIR/verification-build.txt"
 else
 
@@ -511,7 +519,9 @@ REQUIRED=(
     "check check-detect-answer-node" "check check-capture-sign-in-electron"
     "check check-identity-window" "check check-prompt-panel"
     "check server-check-assign-voice" "check server-check-early-sidecar"
-    "check server-check-mic-only" "diarize build" "check diarize-check-mic-split"
+    "check server-check-mic-only" "check server-check-mic-clips"
+    "diarize build" "check diarize-check-mic-split" "check diarize-check-clip-exclusion"
+    "check diarize-check-host-print-path" "check diarize-check-sidecar-embedding"
     "known, not run" "worktree removed"
 )
 if [ "$MODE" = full ]; then

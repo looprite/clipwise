@@ -231,11 +231,14 @@ FAIL line, from a fresh detached worktree at the release commit:
   in the block as known and not run.
 - `check-identity-window` and `check-prompt-panel`, each under its own app name.
 - The server checks that cover the pipeline files the app ships, under Node 22 with `DATABASE_URL`
-  unset: `check-assign-voice`, `check-early-sidecar` and `check-mic-only` (capture-cli.ts's
-  `runMicOnly`). `check-trash` and `check-access` write to a database and are not run.
-- `diarize --check-mic-split`, against the diarize binary step 5 builds in the worktree with
+  unset: `check-assign-voice`, `check-early-sidecar`, `check-mic-only` (capture-cli.ts's
+  `runMicOnly`) and `check-mic-clips` (mic-clips.ts; its test tones come from the `ffmpeg` on
+  `PATH`, which the preflight requires, with `FFMPEG_BIN` unset). `check-trash` and `check-access`
+  write to a database and are not run.
+- `diarize --check-mic-split`, `--check-clip-exclusion`, `--check-host-print-path` and
+  `--check-sidecar-embedding`, against the diarize binary step 5 builds in the worktree with
   build-app.sh's own command (`swift build -c release`), so the binary checked is the one step 7
-  bundles. It needs no models or audio.
+  bundles. None needs models or audio.
 - After the build: `check-release-zip.sh`, in step 7.
 
 A release is a GitHub Release whose tag is `v<version>`, holding three files from
