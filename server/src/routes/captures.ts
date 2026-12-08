@@ -17,9 +17,11 @@
 // A repeat of a capture already stored:
 //   same content          200 {created:false}; nothing written, except that an
 //                         identity answer or voice names the stored capture does
-//                         not have yet are applied, once. Its voice data and
-//                         notice stamp are not read: both were taken from the
-//                         first request
+//                         not have yet are applied, once, and that a mic split
+//                         naming the member where the stored one named none
+//                         replaces it ("This is me", SAA-405 P5: lib/mic-naming.ts
+//                         memberSetSplit). Its other voice data and notice stamp
+//                         are not read: both were taken from the first request
 //   different segments    409 capture_content_conflict; the row is unchanged
 //   another member's id   409 capture_id_taken; the row is unchanged
 //   a stale correction    409 identity_correction_stale: identity.corrects is not
@@ -62,7 +64,7 @@
 
 import { createHash } from "node:crypto";
 import type { RequestHandler, Response } from "express";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { accessOf } from "../access/authenticate.js";
 import { db, schema } from "../db/index.js";
@@ -75,6 +77,7 @@ import {
   applySpeakerNames,
   identityAlreadyApplied,
   identityCorrectionStale,
+  micSharedIn,
   storeIdentityMetadata,
   type IdentityAnswer,
 } from "../ingest/identity.js";
@@ -93,7 +96,7 @@ import {
 import { applyVoiceNames, storeMicVoiceNames, storeVoiceNamesMetadata, voiceNamesAlreadyApplied, type VoiceNamesAnswer } from "../ingest/voice-names.js";
 import { countObservedFidelity, sourceFidelitySchema } from "../lib/fidelity.js";
 import { asyncHandler, HttpError, parseBody } from "../lib/http.js";
-import { buildMicSplit, describeMicSplit, micNamingMode, micSplitIn, micVoiceNamesIn, nextMicVoiceNames, type StoredMicSplit } from "../lib/mic-naming.js";
+import { buildMicSplit, describeMicSplit, memberSetSplit, micNamingMode, micSplitIn, micVoiceNamesIn, nextMicVoiceNames, type StoredMicSplit } from "../lib/mic-naming.js";
 import { slugify } from "../lib/slug.js";
 import { BANDS, TRACK_LABELS, TRACK_NAMES, TRACK_VERDICTS } from "../pipeline/classify-capture.js";
 import { voiceLabel } from "../pipeline/diarize.js";
@@ -399,6 +402,18 @@ const contentHashOf = (segments: z.infer<typeof segmentSchema>[]): string =>
     .update(JSON.stringify(segments.map((s) => [s.track, s.startMs, s.endMs, s.text])))
     .digest("hex");
 
+// The member set on a stored split ("This is me", SAA-405 P5): the new split, and,
+// in the same update, the mic voice names without the new member's entry, when it
+// had one (a name given to it while it was another voice). Without such an entry
+// mic_voice_names is left as it is.
+const storeMicSplit = async (tx: Tx, recordingId: string, split: StoredMicSplit, names: Record<string, string> | null): Promise<void> => {
+  const added = names ? { mic_split: split, mic_voice_names: names } : { mic_split: split };
+  await tx
+    .update(schema.recordings)
+    .set({ metadata: sql`coalesce(${schema.recordings.metadata}, '{}'::jsonb) || ${JSON.stringify(added)}::jsonb` })
+    .where(eq(schema.recordings.id, recordingId));
+};
+
 export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
   const ctx = accessOf(req);
   const body = parseBody(captureSchema, req);
@@ -542,7 +557,8 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
       if (storedHash !== contentHash) throw new HttpError(409, "capture_content_conflict");
 
       // The voice data on a repeat is not read: the split was made from the first
-      // request, and a repeat with the same segments writes nothing for it.
+      // request, and a repeat with the same segments writes nothing for it. The
+      // one exception is the mic member set by "This is me" (below).
       let identityApplied = false;
       const correcting = Boolean(identity && identity.corrects !== undefined && !identityAlreadyApplied(existing.metadata, identity));
       const answering = Boolean(identity && !correcting && !identityAlreadyApplied(existing.metadata, identity));
@@ -582,6 +598,27 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
       const named = await nameInvitees(tx, existing.id);
       const inviteeNamesLog = named.log;
       const linked = linking ? await linkAttendeePeople(tx, ctx, existing.id, hostKeys) : null;
+      // "This is me" (SAA-405 P5, S1): lib/mic-naming.ts memberSetSplit. Only when
+      // this request drops the same tracks as the first, so its lines are numbered
+      // as the stored rows are. The new member's entry in mic_voice_names goes in
+      // the same update. Before voice names, which then read the split and the
+      // names as they now stand.
+      const storedSplit = micSplitIn(existing.metadata);
+      const storedExcluded = (existing.metadata as { capture_quality?: { excluded_labels?: unknown } } | null)?.capture_quality?.excluded_labels;
+      const sameExcluded = Array.isArray(storedExcluded) && JSON.stringify([...storedExcluded].sort()) === JSON.stringify([...excludedLabels].sort());
+      const micSplitSet = sameExcluded ? memberSetSplit(storedSplit, micSplit) : null;
+      let micNamesNow = micVoiceNamesIn(existing.metadata);
+      if (micSplitSet) {
+        const memberKey = String(micSplitSet.member);
+        let namesAfter: Record<string, string> | null = null;
+        if (memberKey in micNamesNow) {
+          const { [memberKey]: _dropped, ...rest } = micNamesNow;
+          namesAfter = rest;
+          micNamesNow = rest;
+        }
+        await storeMicSplit(tx, existing.id, micSplitSet, namesAfter);
+      }
+      const splitNow = micSplitSet ?? storedSplit;
       // After identity, so a one-guest answer that merged the Voice rows back
       // leaves these names nothing to land on, as on the Mac. applyVoiceNames
       // keeps apply-voice-names' rules: an already-named voice is skipped unless
@@ -590,16 +627,18 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
       if (voiceNames && !voiceNamesAlreadyApplied(existing.metadata, voiceNames)) {
         await applyVoiceNames(tx, existing.id, voiceNames);
         await storeVoiceNamesMetadata(tx, existing.id, voiceNames);
-        // The other mic voices' names, from the split the first request stored.
-        const storedSplit = micSplitIn(existing.metadata);
-        const micNames = storedSplit ? nextMicVoiceNames(micVoiceNamesIn(existing.metadata), voiceNames, storedSplit) : null;
+        // The other mic voices' names, from the split as it now stands.
+        const micNames = splitNow ? nextMicVoiceNames(micNamesNow, voiceNames, splitNow) : null;
         if (micNames) await storeMicVoiceNames(tx, existing.id, micNames);
         voiceNamesApplied = true;
       }
       const dropped = await dropReleasedPeople(tx, ctx.accountId, [...released, ...named.createdIds]);
       const peopleLog = linked ? describeLinking(linked, dropped) : null;
       const people = await voicePeopleFor(tx, existing.id);
-      return { kind: "repeat" as const, recordingId: existing.id, identityApplied, voiceNamesApplied, inviteeNamesLog, peopleLog, people };
+      // The box's answer for the member-set log line: the answer this request
+      // applied, else the one stored.
+      const micShared = identityApplied && identity ? identity.mic_shared === true : micSharedIn(existing.metadata);
+      return { kind: "repeat" as const, recordingId: existing.id, identityApplied, voiceNamesApplied, inviteeNamesLog, peopleLog, people, micSplitSet, micShared };
     }
 
     const [transcript] = await tx
@@ -744,6 +783,11 @@ export const capturesPost: RequestHandler = asyncHandler(async (req, res) => {
   // two can be compared before the box is removed (SAA-405, decision 6).
   if (outcome.kind === "created" && micSplit) {
     console.log(`mic-split: recording=${outcome.stored.recordingId} ${describeMicSplit(micSplit, kept, identity?.mic_shared === true, micNamingMode())}`);
+  }
+  // One line when "This is me" set the member on a stored split: counts only. Its
+  // prefix is not "mic-split: recording=", so the line above stays one per capture.
+  if (outcome.kind === "repeat" && outcome.micSplitSet) {
+    console.log(`mic-split: member set: recording=${outcome.recordingId} ${describeMicSplit(outcome.micSplitSet, kept, outcome.micShared, micNamingMode())}`);
   }
   if (outcome.kind === "created") {
     afterStore(res, outcome.stored, outcome.people, outcome.matchJobId, outcome.embedJobId);

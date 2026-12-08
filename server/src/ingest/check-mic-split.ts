@@ -43,6 +43,34 @@
 //       sharing a call voice's index, a mic voice listed twice, solo with two
 //       voices, solo with no member
 //   r   a repeat of the same capture leaves the stored split as it was
+//   me1 "This is me" (SAA-405 P5, S1): a call stored with no member (voices 3 and
+//       4, voice 3 named by the member while it was another voice), repeated with
+//       member 3 and its lines re-assigned: voice 3's lines are the host's, the
+//       re-assigned unmarked line too; the stored name for voice 3 is gone; one
+//       "mic-split: member set:" line with the counts and no line's text or name,
+//       and no "mic-split: recording=" line
+//   me1b the same repeat again changes nothing and logs nothing
+//   me2 refused: the voices differ (a voice's seconds; a voice added)
+//   me3 refused: the member is already set (3 -> 4)
+//   me4 refused: the stored split is solo (it has a member, so me3's rule refuses
+//       it too)
+//   me4b refused: a stored split that is solo with no member, a state the route
+//       never stores (written into the row directly), so the solo rule is shown
+//       on its own
+//   me5 refused: the incoming member is not one of its voices (400, the existing
+//       validation)
+//   me6 refused: the repeat drops a track the first request kept, so its lines
+//       would be numbered against other rows
+//   me7 refused: the incoming split is solo (a member's answer never makes a call
+//       solo)
+//   me8 refused: the incoming split has no member either (different lines alone
+//       never replace a split)
+//   me9 refused: a capture stored with no split, repeated with one that names a
+//       member: still no split stored
+//   me10 refused: a capture stored with a no-member split, repeated without a
+//       split: the stored split stays
+//   Each refusal: the split, the names and get_transcript as before, and no
+//   member-set line.
 //   m1  ingest drops the call track ahead of the marked mic lines (excluded):
 //       under name each kept line keeps its own voice, line by line
 //   s   search_transcripts' speaker follows the switch
@@ -496,6 +524,143 @@ async function main(): Promise<void> {
     const rr = await post({ ...p1, micSplit: { ...twoVoiceSplit, memberVoiceIndex: 4 } });
     const after = JSON.stringify(await meta(rec1, "mic_split"));
     check("r: a repeat of the same capture leaves the stored split as it was", rr.status === 200 && before === after && before.includes('"member":3'), `${rr.status}; ${before} -> ${after}`);
+
+    // ---- me1–me10: "This is me", a repeat sets the member (SAA-405 P5, S1) ---
+    setSwitch("name");
+    const noMember = { voices: [{ voiceIndex: 3, totalSeconds: 4.5 }, { voiceIndex: 4, totalSeconds: 3 }], memberVoiceIndex: null, solo: false };
+    const memberThree = { ...noMember, memberVoiceIndex: 3 };
+    // As the Mac marks them with no member: a line to a voice only at 80% or more;
+    // #3 unmarked. After "This is me" for voice 3, re-assigned by the >50% rule:
+    // #3 is the member's.
+    const NM_MARKS: Array<number | undefined> = [3, undefined, 4, undefined, undefined, 3, 4];
+    const SET_MARKS: Array<number | undefined> = [3, undefined, 4, 3, undefined, 3, 4];
+    const ONE_MARKS: Array<number | undefined> = [3, undefined, undefined, undefined, undefined, 3, undefined];
+    const oneVoice = { voices: [{ voiceIndex: 3, totalSeconds: 4.5 }], memberVoiceIndex: null, solo: false };
+    const names3 = { voice_names_version: 1, answered_at: "2026-12-07T10:00:00.000Z", voices: [{ voiceIndex: 3, name: ROOM }] };
+    const memberSetLines = (lines: string[]): string[] => lines.filter((l) => l.startsWith("mic-split: member set:"));
+    const createLines = (lines: string[]): string[] => lines.filter((l) => l.startsWith("mic-split: recording="));
+    // A refusal: the split, the names and the page as before, and no member-set line.
+    const refused = async (name: string, rec: string, body: unknown, wantStatus = 200, wantText = ""): Promise<void> => {
+      const splitBefore = JSON.stringify(await meta(rec, "mic_split"));
+      const namesBefore = JSON.stringify(await meta(rec, "mic_voice_names"));
+      const pageBefore = await page(rec);
+      const r = await post(body);
+      const splitAfter = JSON.stringify(await meta(rec, "mic_split"));
+      const namesAfter = JSON.stringify(await meta(rec, "mic_voice_names"));
+      const pageAfter = await page(rec);
+      check(
+        name,
+        r.status === wantStatus &&
+          (!wantText || JSON.stringify(r.json).includes(wantText)) &&
+          splitBefore === splitAfter &&
+          namesBefore === namesAfter &&
+          pageBefore === pageAfter &&
+          memberSetLines(r.lines).length === 0,
+        `${r.status} ${JSON.stringify(r.json).slice(0, 200)}; split same ${splitBefore === splitAfter} (${splitAfter}); names same ${namesBefore === namesAfter}; page same ${pageBefore === pageAfter}; member-set lines ${JSON.stringify(memberSetLines(r.lines))}`,
+      );
+    };
+
+    // me1
+    const pE = payload(callSegs(NM_MARKS), { identity: ID1, micSplit: noMember, voiceNames: names3 });
+    const recE = await created(pE);
+    const spBeforeE = await speakers(recE);
+    const namesBeforeE = (await meta(recE, "mic_voice_names")) as Record<string, string> | null;
+    const rE = await post({ ...pE, segments: callSegs(SET_MARKS), micSplit: memberThree });
+    const spAfterE = await speakers(recE);
+    const splitE = (await meta(recE, "mic_split")) as { member?: unknown; solo?: unknown; lines?: Record<string, number> } | null;
+    const namesAfterE = (await meta(recE, "mic_voice_names")) as Record<string, string> | null;
+    const wantBeforeE = [ROOM, GUEST, "Unnamed voice 4", "Unattributed", GUEST, ROOM, "Unnamed voice 4"];
+    const wantAfterE = [HOST, GUEST, "Unnamed voice 4", HOST, GUEST, HOST, "Unnamed voice 4"];
+    const wantSetLine = `mic-split: member set: recording=${recE} mode=name mic_lines=5 member=3 other_voice=2 unmarked=0 voices=2 solo=false mic_shared=false`;
+    const leaksE = memberSetLines(rE.lines).filter((l) => TEXTS.some((t) => l.includes(t)) || [HOST, GUEST, ROOM].some((n) => l.includes(n)));
+    check(
+      "me1: a no-member split repeated with member 3: voice 3's lines and the re-assigned line are the host's, voice 4 stays Unnamed voice 4, the stored name for voice 3 is gone, one member-set line with the counts and no text or name, no mic-split: recording= line",
+      rE.status === 200 &&
+        JSON.stringify(spBeforeE) === JSON.stringify(wantBeforeE) &&
+        namesBeforeE?.["3"] === ROOM &&
+        JSON.stringify(spAfterE) === JSON.stringify(wantAfterE) &&
+        splitE?.member === 3 &&
+        splitE?.solo === false &&
+        JSON.stringify(splitE?.lines) === JSON.stringify({ "0": 3, "2": 4, "3": 3, "5": 3, "6": 4 }) &&
+        !!namesAfterE && !("3" in namesAfterE) &&
+        JSON.stringify(memberSetLines(rE.lines)) === JSON.stringify([wantSetLine]) &&
+        createLines(rE.lines).length === 0 &&
+        leaksE.length === 0,
+      `${rE.status}; before ${JSON.stringify(spBeforeE)} names ${JSON.stringify(namesBeforeE)}; after ${JSON.stringify(spAfterE)}; split ${JSON.stringify(splitE)}; names ${JSON.stringify(namesAfterE)}; log ${JSON.stringify(rE.lines.filter((l) => l.startsWith("mic-split")))}`,
+    );
+
+    // me1b
+    await refused("me1b: the same repeat again changes nothing and logs nothing", recE, { ...pE, segments: callSegs(SET_MARKS), micSplit: memberThree });
+
+    // me2
+    const pE2 = payload(callSegs(NM_MARKS), { identity: ID1, micSplit: noMember });
+    const recE2 = await created(pE2);
+    await refused(
+      "me2: refused when a voice's seconds differ",
+      recE2,
+      { ...pE2, segments: callSegs(SET_MARKS), micSplit: { ...memberThree, voices: [{ voiceIndex: 3, totalSeconds: 5 }, { voiceIndex: 4, totalSeconds: 3 }] } },
+    );
+    await refused(
+      "me2: refused when a voice is added",
+      recE2,
+      { ...pE2, segments: callSegs(SET_MARKS), micSplit: { ...memberThree, voices: [...noMember.voices, { voiceIndex: 5, totalSeconds: 2 }] } },
+    );
+
+    // me3
+    await refused("me3: refused when the member is already set (3 -> 4)", rec1, { ...p1, segments: callSegs(SET_MARKS), micSplit: { ...twoVoiceSplit, memberVoiceIndex: 4 } });
+
+    // me4
+    const storedSolo = { voices: [{ voiceIndex: 3, totalSeconds: 4.5 }], memberVoiceIndex: 3, solo: true };
+    const pE4 = payload(callSegs(ONE_MARKS), { identity: ID1, micSplit: storedSolo });
+    const recE4 = await created(pE4);
+    await refused("me4: refused when the stored split is solo", recE4, { ...pE4, micSplit: { ...storedSolo, solo: false } });
+
+    // me4b: solo with no member, written into the row directly.
+    const pE4b = payload(callSegs(ONE_MARKS), { identity: ID1, micSplit: oneVoice });
+    const recE4b = await created(pE4b);
+    await pool.query(`update recordings set metadata = jsonb_set(metadata, '{mic_split,solo}', 'true'::jsonb) where id = $1`, [recE4b]);
+    const storedE4b = (await meta(recE4b, "mic_split")) as { solo?: unknown; member?: unknown } | null;
+    check("me4b: the fixture holds a stored split that is solo with no member", storedE4b?.solo === true && storedE4b?.member === null, JSON.stringify(storedE4b));
+    await refused("me4b: refused when the stored split is solo, with no member", recE4b, { ...pE4b, micSplit: { ...oneVoice, memberVoiceIndex: 3 } });
+
+    // me5
+    const pE5 = payload(callSegs(NM_MARKS), { identity: ID1, micSplit: noMember });
+    const recE5 = await created(pE5);
+    await refused("me5: refused (400) when the incoming member is not one of its voices", recE5, { ...pE5, segments: callSegs(SET_MARKS), micSplit: { ...noMember, memberVoiceIndex: 9 } }, 400, "not one of the listed mic voices");
+
+    // me6
+    const pE6 = payload(callSegs(NM_MARKS), { identity: ID1, micSplit: noMember });
+    const recE6 = await created(pE6);
+    const p6Excluded = payload(callSegs(SET_MARKS), {}, ["them"]);
+    await refused(
+      "me6: refused when the repeat drops a track the first request kept",
+      recE6,
+      { ...pE6, segments: callSegs(SET_MARKS), micSplit: memberThree, classification: p6Excluded.classification },
+    );
+
+    // me7
+    const pE7 = payload(callSegs(ONE_MARKS), { identity: ID1, micSplit: oneVoice });
+    const recE7 = await created(pE7);
+    await refused("me7: refused when the incoming split is solo", recE7, { ...pE7, micSplit: { ...oneVoice, memberVoiceIndex: 3, solo: true } });
+
+    // me8
+    const pE8 = payload(callSegs(NM_MARKS), { identity: ID1, micSplit: noMember });
+    const recE8 = await created(pE8);
+    await refused("me8: refused when the incoming split has no member either (different lines alone)", recE8, { ...pE8, segments: callSegs(SET_MARKS), micSplit: noMember });
+
+    // me9
+    const pE9 = payload(plain(), { identity: ID1 });
+    const recE9 = await created(pE9);
+    await refused("me9: a capture stored with no split, repeated with one naming a member, still has no split", recE9, { ...pE9, segments: callSegs(SET_MARKS), micSplit: memberThree });
+    const splitE9 = await meta(recE9, "mic_split");
+    check("me9: no mic_split stored", splitE9 === null, JSON.stringify(splitE9));
+
+    // me10
+    const pE10 = payload(callSegs(NM_MARKS), { identity: ID1, micSplit: noMember });
+    const recE10 = await created(pE10);
+    const { micSplit: _noSplit, ...pE10WithoutSplit } = pE10;
+    await refused("me10: a no-member split, repeated without a split, stays as stored", recE10, { ...pE10WithoutSplit, segments: plain() });
+    setSwitch("unset");
 
     // ---- m1: a dropped track ahead of the marked lines ---------------------
     // Incoming: #0 them, #1 them, #2 me mic3, #3 them, #4 me mic4, #5 me unmarked, #6 me mic3.

@@ -162,3 +162,24 @@ export function nextMicVoiceNames(
   }
   return changed ? next : null;
 }
+
+// "This is me" (SAA-405 P5, S1): the split a repeat stores in place of the stored
+// one, or null to keep the stored one. Only when the stored split has no member and
+// is not solo, and the incoming one lists the same voices with the same
+// totalSeconds, names one of them as the member (checked here, not left to the
+// route's validation; a null member is none of them, so it is refused by the same
+// test), and is not solo either: solo is the Mac's rule at capture time, never set
+// by a later answer. The incoming lines are the request's own, validated against
+// its voices (captures.ts superRefine) and numbered from the same kept lines (the
+// caller checks the excluded tracks).
+export function memberSetSplit(stored: StoredMicSplit | null, incoming: StoredMicSplit | null): StoredMicSplit | null {
+  if (!stored || !incoming) return null;
+  if (stored.member !== null) return null;
+  if (stored.solo !== false) return null;
+  if (incoming.solo !== false) return null;
+  const key = (s: StoredMicSplit): string =>
+    JSON.stringify(s.voices.map((v) => [v.voiceIndex, v.totalSeconds]).sort((a, b) => a[0] - b[0]));
+  if (key(stored) !== key(incoming)) return null;
+  if (!incoming.voices.some((v) => v.voiceIndex === incoming.member)) return null;
+  return incoming;
+}
