@@ -108,11 +108,14 @@ function pickMember(scored) {
 // -> { split, lines, memberLabel, memberBy, counts, scores, reason }
 //   split    null, or { voices: [{ voiceIndex, totalSeconds }], memberVoiceIndex, solo }
 //   lines    { <transcript segment index>: voiceIndex } for the mic lines given a voice
-//   memberBy 'solo', 'print' or null: how the member was picked
+//   memberBy 'solo', 'print', 'this_is_me' or null: how the member was picked
 //   counts   for the day log, numbers and yes/no only
 //   scores   kept clusters against the print: [{ voice, seconds, self }], self null without one
 //   reason   why there is no split: 'no_voice' or 'unreadable'
-function decideMicSplit({ micDiarize, callVoices, segments, self }) {
+//   memberLabel  the cluster the member said is theirs ("This is me", SAA-405
+//            P5 R4), on a call that isn't solo: it is the member, memberBy
+//            'this_is_me', and the lines follow from it by the rules above.
+function decideMicSplit({ micDiarize, callVoices, segments, self, memberLabel = null }) {
     const empty = (reason, extra = {}) => ({
         split: null, lines: {}, memberLabel: null, voiceLabels: {}, memberBy: null, scores: [], reason,
         counts: { clusters: 0, kept: 0, under_min: 0, bleed: 0, own_print: !!self, member: false, member_by: 'none', solo: false,
@@ -136,11 +139,14 @@ function decideMicSplit({ micDiarize, callVoices, segments, self }) {
     const scored = numbered.map((c) => ({ ...c, score: self ? cosine(self, c.embedding) : null }));
 
     // memberBy: 'solo' (the one cluster), 'print' (picked by the print on a
-    // call that isn't solo) or null. voice-prints.js reads it for the own print (P6).
+    // call that isn't solo), 'this_is_me' (the member's own choice, R4) or
+    // null. voice-prints.js reads it for the own print (P6), which takes only
+    // solo and print: "This is me" adds nothing to it.
     const solo = kept.length === 1 && underMin === 0;
     let member = null;
     let memberBy = null;
     if (solo) { member = scored[0]; memberBy = 'solo'; }
+    else if (memberLabel !== null) { member = scored.find((c) => c.label === memberLabel) || null; memberBy = member ? 'this_is_me' : null; }
     else if (self) { member = pickMember(scored); memberBy = member ? 'print' : null; }
 
     const rangesByLabel = new Map();
@@ -262,6 +268,19 @@ function readMicSplitDoc(doc, { callVoices = [], segments = [] } = {}) {
     };
 }
 
+// The call's voices as capture-payload.js sends them: diarize-<stem>.json's,
+// when it is there with no error (capture-payload.js applies the same test);
+// otherwise none, and the mic voices are numbered from 1. The one read for
+// the pipeline exit's split and for "This is me" (R4), so the split made again
+// numbers its voices as the first did.
+function callVoicesFor(outdir, stem) {
+    try {
+        const d = JSON.parse(fs.readFileSync(path.join(outdir, `diarize-${stem}.json`), 'utf8'));
+        if (!d.error && Array.isArray(d.voices) && Array.isArray(d.segments)) return d.voices.map((v) => ({ voiceIndex: v.voiceIndex, totalSeconds: v.totalSeconds }));
+    } catch {}
+    return [];
+}
+
 // One capture's mic split, from its files in `outdir`, written to
 // mic-split-<stem>.json (mode 600) on every run: split null when there is none
 // (micSplitFileDoc). Any earlier file is removed first, so a file is always
@@ -307,16 +326,59 @@ function writeMicSplitFor({ outdir, stem, self = null }) {
     let segments;
     try { segments = readIn(`transcript-${stem}.json`).segments; } catch { return none('unreadable'); }
     // The call's voices as capture-payload.js sends them.
-    let callVoices = [];
-    try {
-        const d = readIn(`diarize-${stem}.json`);
-        if (!d.error && Array.isArray(d.voices) && Array.isArray(d.segments)) callVoices = d.voices.map((v) => ({ voiceIndex: v.voiceIndex, totalSeconds: v.totalSeconds }));
-    } catch {}
+    const callVoices = callVoicesFor(outdir, stem);
     const decision = decideMicSplit({ micDiarize, callVoices, segments, self });
     const modelRevision = typeof micDiarize.modelRevision === 'string' ? micDiarize.modelRevision : null;
     if (!decision.split) return none(decision.reason || 'no_voice', modelRevision, decision);
     if (!write(micSplitFileDoc(stem, decision))) return { decision, sent: false, reason: 'write_failed', modelRevision };
     return { decision, sent: true, reason: null, modelRevision };
+}
+
+// "This is me" (SAA-405 P5 R4, decided 12-07 and 12-08): the member says which
+// room voice is theirs, on a call whose split has no member and isn't solo.
+// The split is made again from the same files with that voice's cluster as the
+// member (decideMicSplit memberLabel), so its lines follow the >50% rule, not
+// only the member's number; the voices and their seconds must come out as the
+// file has them (the server's test for a repeat, memberSetSplit). The file is
+// replaced whole (temp file, then rename; mode 600), keeping its own_print, or
+// left as it was. Never throws.
+// -> { set, reason, decision }
+//   reason  null when set; not_offered (no split with labels, a member already,
+//           solo, or not one of its voices), unreadable (a file it needs),
+//           changed (the split made again differs), write_failed
+function setMemberFor({ outdir, stem, voiceIndex }) {
+    const file = path.join(outdir, `mic-split-${stem}.json`);
+    const no = (reason, decision = null) => ({ set: false, reason, decision });
+    const readIn = (name) => JSON.parse(fs.readFileSync(path.join(outdir, name), 'utf8'));
+    let doc;
+    try { doc = readIn(`mic-split-${stem}.json`); } catch { return no('not_offered'); }
+    const s = doc && doc.split;
+    if (!s || !Array.isArray(s.voices) || !doc.labels || typeof doc.labels !== 'object') return no('not_offered');
+    if (s.memberVoiceIndex !== null || s.solo !== false) return no('not_offered');
+    if (!Number.isInteger(voiceIndex) || !s.voices.some((v) => v && v.voiceIndex === voiceIndex)) return no('not_offered');
+    const label = doc.labels[String(voiceIndex)];
+    if (typeof label !== 'string') return no('not_offered');
+    let micDiarize, segments;
+    try {
+        micDiarize = readIn(`mic-diarize-${stem}.json`);
+        segments = readIn(`transcript-${stem}.json`).segments;
+    } catch { return no('unreadable'); }
+    if (!micDiarize || micDiarize.error || !Array.isArray(micDiarize.clusters) || !Array.isArray(micDiarize.segments) || !Array.isArray(segments)) return no('unreadable');
+    const callVoices = callVoicesFor(outdir, stem);
+    const decision = decideMicSplit({ micDiarize, callVoices, segments, self: null, memberLabel: label });
+    const key = (voices) => JSON.stringify(voices.map((v) => [v.voiceIndex, v.totalSeconds]));
+    if (!decision.split || decision.split.solo !== false || decision.split.memberVoiceIndex !== voiceIndex || key(decision.split.voices) !== key(s.voices)) return no('changed', decision);
+    const next = { ...micSplitFileDoc(stem, decision), own_print: doc.own_print === true };
+    const tmp = `${file}.tmp`;
+    try {
+        fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
+        fs.chmodSync(tmp, 0o600);
+        fs.renameSync(tmp, file);
+    } catch {
+        try { fs.rmSync(tmp, { force: true }); } catch {}
+        return no('write_failed', decision);
+    }
+    return { set: true, reason: null, decision };
 }
 
 // The score log's line for one capture's split (voice-prints.js scores.jsonl):
@@ -347,5 +409,5 @@ function afterPipelineInOrder(stem, { writeMicSplit, voicePrintsAfter }) {
 module.exports = {
     MEMBER_MATCH, MEMBER_LEAD, MEMBER_LINE_SHARE, OTHER_LINE_SHARE,
     micVoiceBase, decideMicSplit, micSplitFileDoc, readMicSplitDoc,
-    writeMicSplitFor, micMatchScoreLine, afterPipelineInOrder,
+    writeMicSplitFor, setMemberFor, micMatchScoreLine, afterPipelineInOrder,
 };

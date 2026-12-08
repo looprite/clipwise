@@ -80,6 +80,9 @@ let micVoices = [];            // the room's voices (SAA-405 P5 R3), from identi
 let roomExpanded = false;
 let typingFor = null;          // { voiceIndex, text } while "Someone else…" is open on a room row
 const roomTyped = new Set();   // names typed for room voices: names only, never chips
+let meOffered = false;         // "This is me" on the room's rows (R4), from identity:voices
+let meVoice = null;            // the room voice chosen as "This is me", one per call
+let meConfirmed = false;       // its "Yes, that's me" clicked; cleared whenever meVoice changes
 const choices = new Map();     // voiceIndex -> name | null
 let saving = false;
 let printsOff = false;         // voice prints are off (identity:init); unknown counts as on
@@ -361,7 +364,7 @@ function renderVoices() {
   }
   // Both groups: every choice, the room's included.
   const leave = el('button', { type: 'button', id: 'leave-all', className: 'link', text: 'Leave all unnamed' });
-  leave.addEventListener('click', () => { for (const k of choices.keys()) choices.set(k, null); addingFor = null; typingFor = null; render(); });
+  leave.addEventListener('click', () => { for (const k of choices.keys()) choices.set(k, null); addingFor = null; typingFor = null; meVoice = null; meConfirmed = false; render(); });
   links.appendChild(leave);
 }
 
@@ -466,6 +469,7 @@ function voiceRow(row) {
 // a name from the chips or typed under "Someone else…" (a name only: never a
 // chip, a guest or a person, decided 12-08), and up to two of its lines.
 const SOMEONE_VALUE = '__someone__';
+const ME_VALUE = '__me__';
 function roomRow(row) {
   const idx = row.voiceIndex;
   const node = el('div', { className: 'voice-row room-row', dataset: { roomVoice: String(idx) } });
@@ -481,16 +485,31 @@ function roomRow(row) {
   const current = choices.get(idx) || null;
   const names = ia.roomOptions(field).filter((o) => o !== ia.LEAVE_UNNAMED && o !== ia.ROOM_SOMEONE);
   if (current && !names.includes(current)) names.push(current);
+  // "This is me" (R4) first, only when no member was picked.
+  if (meOffered) select.appendChild(el('option', { value: ME_VALUE, text: ia.ROOM_ME }));
   for (const name of names) select.appendChild(el('option', { value: name, text: name }));
   select.appendChild(el('option', { value: '', text: ia.LEAVE_UNNAMED }));
   select.appendChild(el('option', { value: SOMEONE_VALUE, text: ia.ROOM_SOMEONE }));
-  select.value = typingFor && typingFor.voiceIndex === idx ? SOMEONE_VALUE : (current || '');
+  select.value = meOffered && meVoice === idx ? ME_VALUE
+    : typingFor && typingFor.voiceIndex === idx ? SOMEONE_VALUE : (current || '');
   select.addEventListener('change', () => {
-    if (select.value === SOMEONE_VALUE) {
-      typingFor = { voiceIndex: idx, text: '' };
-    } else {
+    if (select.value === ME_VALUE) {
+      // One per call: chosen here, it leaves any other row, which goes back
+      // to "Leave unnamed". The member's voice is held in meVoice only, never
+      // as a name in choices: this row's name, if it had one, goes. It waits
+      // for "Yes, that's me" again.
+      meVoice = idx;
+      meConfirmed = false;
+      choices.set(idx, null);
       if (typingFor && typingFor.voiceIndex === idx) typingFor = null;
-      ia.chooseVoice(choices, idx, select.value || null);
+    } else {
+      if (meVoice === idx) { meVoice = null; meConfirmed = false; }
+      if (select.value === SOMEONE_VALUE) {
+        typingFor = { voiceIndex: idx, text: '' };
+      } else {
+        if (typingFor && typingFor.voiceIndex === idx) typingFor = null;
+        ia.chooseVoice(choices, idx, select.value || null);
+      }
     }
     render();
   });
@@ -498,6 +517,17 @@ function roomRow(row) {
   node.appendChild(top);
   if (row.clipPaths.length === 0) node.appendChild(el('div', { className: 'no-clip', text: 'No clear clip for this voice' }));
   for (const line of row.lines) node.appendChild(el('div', { className: 'quote', text: '“' + shortLine(line.text) + '”' }));
+  if (meOffered && meVoice === idx) {
+    // The line, then "Yes, that's me" until it is clicked (decided 12-08).
+    const line = el('div', { className: 'me-confirm', dataset: { voice: String(idx) } });
+    line.appendChild(el('span', { text: ia.ME_CONFIRM }));
+    if (!meConfirmed) {
+      const yes = el('button', { type: 'button', className: 'link me-yes', text: ia.ME_YES });
+      yes.addEventListener('click', () => { meConfirmed = true; render(); });
+      line.appendChild(yes);
+    }
+    node.appendChild(line);
+  }
   if (typingFor && typingFor.voiceIndex === idx) {
     const box = el('input', { type: 'text', spellcheck: false, placeholder: 'Their name', value: typingFor.text || '' });
     box.addEventListener('input', () => { typingFor.text = box.value; hint(''); updateAtBlock(); });
@@ -549,8 +579,10 @@ async function addSomeoneForVoice() {
 function updateAtBlock() {
   const texts = [input.value, addressBox ? addressBox.text : '', addingFor ? addingFor.text : '', typingFor ? typingFor.text : ''];
   const blocked = ia.saveBlocked(texts);
-  $('save').disabled = blocked || !field;
-  $('at-hint').textContent = blocked ? REFUSED.at : '';
+  // "This is me" chosen and not yet confirmed (R4) blocks Save the same way.
+  const meWaiting = meUnconfirmed();
+  $('save').disabled = blocked || meWaiting || !field;
+  $('at-hint').textContent = blocked ? REFUSED.at : meWaiting ? ia.ME_HINT : '';
 }
 
 function render() {
@@ -649,6 +681,8 @@ ipcRenderer.on('identity:voices', (_event, payload) => {
   voices = { namingData: payload.namingData, diarize: payload.diarize || { voices: [] } };
   // The room's voices (SAA-405 P5 R3): only those marked heard on the mic.
   micVoices = (Array.isArray(payload.micVoices) ? payload.micVoices : []).filter((v) => v && Number.isInteger(v.voiceIndex) && v.heard === 'mic');
+  meOffered = payload.meOffered === true && micVoices.length > 0;
+  if (!meOffered || !micVoices.some((v) => v.voiceIndex === meVoice)) { meVoice = null; meConfirmed = false; }
   voicesMessage = null;
   for (const v of [...(voices.namingData.voices || []), ...micVoices]) {
     if (!choices.has(v.voiceIndex)) choices.set(v.voiceIndex, null);
@@ -694,11 +728,24 @@ function applySavedVoiceNames() {
 // Every voice on screen, the call's and the room's, each with its name or null
 // (left unnamed): a room voice saved null is answered, and leaves the tray's
 // list (identity-answer.js roomSettled).
+// The voice chosen as "This is me" (R4) is not among them: it is the member,
+// sent as meVoice, never as a room name.
 function voicesForSave() {
   const call = voicesReady() ? voices.namingData.voices.map((v) => v.voiceIndex) : [];
-  const room = roomReady() ? micVoices.map((v) => v.voiceIndex) : [];
+  const me = meOffered ? meVoice : null;
+  const room = roomReady() ? micVoices.map((v) => v.voiceIndex).filter((i) => i !== me) : [];
   return [...call, ...room].sort((a, b) => a - b)
     .map((voiceIndex) => ({ voiceIndex, name: choices.get(voiceIndex) || null }));
+}
+// "This is me" is saved only once confirmed with "Yes, that's me" on the row's
+// line saying it can't be changed later (decided 12-08); until then Save is
+// blocked (updateAtBlock).
+function meUnconfirmed() {
+  return roomReady() && meOffered && meVoice !== null && !meConfirmed;
+}
+function meForSave() {
+  if (!roomReady() || !meOffered || meVoice === null || !meConfirmed) return null;
+  return meVoice;
 }
 async function save() {
   if (saving || !field || $('save').disabled) return;
@@ -715,6 +762,7 @@ async function save() {
     scope: selectedScope(),
     micShared: $('mic-shared').checked === true,
     voices: voicesForSave(),
+    meVoice: meForSave(),
   });
 }
 function skip() {

@@ -1902,7 +1902,7 @@ function openIdentityWindowForCheck() {
     const why = !stem ? 'not "<stem>", "<stem>:auto", "<stem>:correct" or "<stem>:voices"'
         : !manifest ? `no capture ${stem} in this support folder`
             : how === 'correct' && !readAnswer(OUTDIR, stem) ? `no saved answer for ${stem} to correct`
-                : how === 'voices' && !readNamingData(OUTDIR, stem) ? `no voices for ${stem} to name`
+                : how === 'voices' && !hasVoicesToName(OUTDIR, stem) ? `no voices for ${stem} to name`
                     : null;
     if (why) {
         console.error(`[clipwise-recorder] check switch: nothing opened — ${why}`);
@@ -5068,10 +5068,14 @@ function beginNamingDataWait(capture) {
             stop();
             // micVoices: the room's voices, which the page ignores until the
             // window groups them (R3).
-            const room = ready.capped ? [] : roomVoicesForWindow(identityWindow.mode, roomFacts(OUTDIR, capture.stem));
+            const facts = ready.capped ? null : roomFacts(OUTDIR, capture.stem);
+            const room = facts ? roomVoicesForWindow(identityWindow.mode, facts) : [];
             const out = windowVoices({ namingData: data, stopMessage, micVoices: room });
             if (out && out.kind === 'voices') {
-                identityWindow.win.webContents.send('identity:voices', { namingData: out.namingData, diarize: readDiarizeVoices(capture.stem), micVoices: out.micVoices });
+                // meOffered: "This is me" on the room's rows (R4), only with no
+                // member picked (identity-answer.js roomFacts).
+                identityWindow.win.webContents.send('identity:voices', { namingData: out.namingData, diarize: readDiarizeVoices(capture.stem), micVoices: out.micVoices,
+                    meOffered: !!facts && facts.meOffered === true && out.micVoices.length > 0 });
             } else if (out) {
                 identityWindow.win.webContents.send('identity:voices-stopped', { message: out.message });
             }
@@ -5389,6 +5393,17 @@ function registerIdentityIpc() {
             }
         } else {
             console.error(`[clipwise-recorder] identity ${capture.stem}: people, scope and mic unchanged — no correction sent`);
+        }
+
+        // "This is me" (SAA-405 P5 R4): the member's own voice among the room's,
+        // chosen with the line saying it can't be changed later. The split is
+        // made again with it as the member, and goes with the upload below (a
+        // repeat, when the capture was sent already). The page leaves that
+        // voice out of the voice rows, so it is never sent as a room name.
+        if (Number.isInteger(payload.meVoice) && payload.meVoice > 0) {
+            const r = micSplitModule.setMemberFor({ outdir: OUTDIR, stem: capture.stem, voiceIndex: payload.meVoice });
+            console.error(logLines.memberSetLine(capture.stem, r));
+            if (r.set) wrote = true;
         }
 
         // The voice rows, when they were on screen. An empty list is never sent

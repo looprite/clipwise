@@ -102,7 +102,7 @@ function promptFlowLine(stem, action) {
 // instead (mic-split.js micMatchScoreLine). Built from mic-split.js's counts
 // only. A reason or member_by outside the fixed set is logged as "other".
 const MIC_SPLIT_REASONS = ['no_voice', 'diarize_failed', 'no_mic', 'unreadable', 'write_failed'];
-const MIC_MEMBER_BY = ['solo', 'print', 'none'];
+const MIC_MEMBER_BY = ['solo', 'print', 'this_is_me', 'none'];
 function micSplitLine(stem, decision, sent, reason) {
     const c = (decision && decision.counts) || {};
     const n = (x) => (Number.isInteger(x) && x >= 0 ? x : 0);
@@ -112,6 +112,21 @@ function micSplitLine(stem, decision, sent, reason) {
     return `[clipwise-recorder] mic split ${stem}: clusters=${n(c.clusters)} kept=${n(c.kept)} under_min=${n(c.under_min)} bleed=${n(c.bleed)} `
         + `own_print=${yn(c.own_print)} member=${yn(c.member)} member_by=${by} solo=${c.solo === true} `
         + `mic_lines=${n(c.mic_lines)} member_lines=${n(c.member_lines)} other_lines=${n(c.other_lines)} unmarked=${n(c.unmarked)} ${outcome}`;
+}
+
+// "This is me" (SAA-405 P5 R4), one line per Save that chose it: the member's
+// voice number and the lines' counts, or why the split was left as it was
+// (mic-split.js setMemberFor). Numbers and fixed words only.
+const MEMBER_SET_REASONS = ['not_offered', 'unreadable', 'changed', 'write_failed'];
+function memberSetLine(stem, r) {
+    const n = (x) => (Number.isInteger(x) && x >= 0 ? x : 0);
+    if (!r || !r.set) {
+        const why = r && MEMBER_SET_REASONS.includes(r.reason) ? r.reason : 'other';
+        return `[clipwise-recorder] mic split ${stem}: this is me: not set (${why})`;
+    }
+    const c = (r.decision && r.decision.counts) || {};
+    return `[clipwise-recorder] mic split ${stem}: this is me: member=${n(r.decision.split.memberVoiceIndex)} `
+        + `member_lines=${n(c.member_lines)} other_lines=${n(c.other_lines)} unmarked=${n(c.unmarked)}`;
 }
 
 // An error as a code word only (SAA-260 step 5): err.code when it looks like
@@ -131,5 +146,5 @@ module.exports = {
     identityLine, voiceNamesLine,
     calendarPreviewLine, inviteeNamesLine, inviteeNamesFailedLine,
     DECISION_WHYS, namingDecisionLine, namingAnswerFailedLine, FLOW_ACTIONS, promptFlowLine,
-    MIC_SPLIT_REASONS, micSplitLine,
+    MIC_SPLIT_REASONS, micSplitLine, memberSetLine,
 };

@@ -624,6 +624,14 @@ function roomRows(micVoices, shown = 2) {
 // field: no chip, no guest, no person. The server keeps it as a name on the mic
 // voice (mic_voice_names, SAA-405 P4).
 const ROOM_SOMEONE = 'Someone else…';
+// "This is me" (SAA-405 P5 R4, decided 12-07 and 12-08): on a room row only when
+// no member was picked; one voice per call. Chosen, the row says what it does
+// and that it can't be undone, with "Yes, that's me"; until that is clicked
+// Save is blocked with ME_HINT, as an @ blocks it.
+const ROOM_ME = 'This is me';
+const ME_CONFIRM = "Lines in this voice will show your name. This can't be changed later.";
+const ME_YES = "Yes, that's me";
+const ME_HINT = "Confirm \"This is me\" with \"Yes, that's me\", or choose another option for that voice.";
 function roomOptions(field) {
     return [...field.chips.filter((c) => c.name).map((c) => c.name), LEAVE_UNNAMED, ROOM_SOMEONE];
 }
@@ -770,6 +778,10 @@ return {
     voiceOptions,
     roomRows,
     ROOM_SOMEONE,
+    ROOM_ME,
+    ME_CONFIRM,
+    ME_YES,
+    ME_HINT,
     roomOptions,
     roomTypedName,
     chooseVoice,

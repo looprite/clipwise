@@ -255,15 +255,22 @@ function readRoomSplit(dir, stem) {
 // decideMicSplit, from the same transcript-<stem>.json).
 function roomFacts(dir, stem) {
     const doc = readRoomSplit(dir, stem);
-    if (!doc) return { voices: [], memberPicked: false };
+    if (!doc) return { voices: [], memberPicked: false, meOffered: false };
     const read = (name) => {
         try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; }
     };
     const transcript = read(`transcript-${stem}.json`);
     const segments = transcript && Array.isArray(transcript.segments) ? transcript.segments : [];
+    const memberPicked = Number.isInteger(doc.split.memberVoiceIndex);
+    // "This is me" (SAA-405 P5 R4): offered only with no member, not solo, and
+    // the mic-only file readable, since the lines are made again from it
+    // (mic-split.js setMemberFor).
+    const mic = read(`mic-diarize-${stem}.json`);
+    const micReadable = !!mic && !mic.error && Array.isArray(mic.clusters) && Array.isArray(mic.segments);
     return {
         voices: micVoicesForPage(doc, read(`mic-clips-${stem}.json`), segments),
-        memberPicked: Number.isInteger(doc.split.memberVoiceIndex),
+        memberPicked,
+        meOffered: !memberPicked && doc.split.solo === false && micReadable,
     };
 }
 

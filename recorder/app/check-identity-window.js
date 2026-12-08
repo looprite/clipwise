@@ -174,6 +174,9 @@ const HOST = 'Jon Example';
 const STEM = '2026-11-01T15-09-12Z';
 // The voices part while diarize runs (SAA-260 11-07 item 2).
 const FINDING = 'Finding voices… You can save now; Clipwise will ask you to name them from the menu bar.';
+// "This is me" (SAA-405 P5 R4): the row's line, and the hint while Save waits for it.
+const ME_CONFIRM = "Lines in this voice will show your name. This can't be changed later.";
+const ME_HINT = "Confirm \"This is me\" with \"Yes, that's me\", or choose another option for that voice.";
 // scopes: the scopes of the calls each was seen on, for the stub's answer to
 // Recent's ?scope= (server capture-people.ts: with an empty q and a scope, only
 // people seen on a call of that scope). The page never sees this field.
@@ -282,6 +285,62 @@ const FIXTURES = [
         drive: [],
         expectGuests: [{ name: 'Ann Example' }],
         expectVoiceNames: [{ voiceIndex: 2, name: null }, { voiceIndex: 3, name: null }],
+    },
+    // SAA-405 P5 R4: "This is me" on a 1:1 call's room voices, no member picked.
+    // Chosen on Room voice 1, then on Room voice 2 (it moves); confirmed with
+    // "Yes, that's me"; Room voice 1 then named by "Someone else…".
+    {
+        name: 'roomMe',
+        preview: { matched: true, title: 'Ann / Jon', named: ['Ann Example'], unnamed: [] },
+        voices: 'none', pipelineDone: true,
+        room: {
+            voices: [
+                { voiceIndex: 2, label: 'S1', seconds: 200, lines: [['room one says this', 4], ['and then a longer thought from room one', 8]] },
+                { voiceIndex: 3, label: 'S2', seconds: 90, lines: [['room two', 2], ['room two again, a bit longer', 5]] },
+            ],
+            expectCall: false,
+            expectLabels: ['Room voice 1', 'Room voice 2'],
+            expectQuotes: [['“and then a longer thought from room one”', '“room one says this”'], ['“room two again, a bit longer”', '“room two”']],
+            callVoice: true,
+            me: { first: 2, then: 3 },
+            expectMe: 3,
+            drive: [{ room: 2, type: 'Gale Roomer' }],
+        },
+        drive: [],
+        expectGuests: [{ name: 'Ann Example' }],
+        expectVoiceNames: [{ voiceIndex: 2, name: 'Gale Roomer' }],
+    },
+    // SAA-405 P5 R4: Name voices on a call whose split has a member (picked by
+    // the print): the member's voice is not a row, and no row offers "This is me".
+    {
+        name: 'roomMemberSet',
+        open: 'voices',
+        preview: null,
+        saved: {
+            identity_version: 2, recording_id: 'CHECK-WINDOW-RM', stem: STEM, answered_at: '2026-11-01T15:44:00.000Z',
+            self: { name: HOST, source: 'account_display_name' },
+            guests: [{ name: 'Ann Example', personId: P.ann }],
+            scope: 'work',
+        },
+        voices: 'none', pipelineDone: true,
+        room: {
+            voices: [
+                { voiceIndex: 2, label: 'S1', seconds: 200, lines: [['member says this', 4]] },
+                { voiceIndex: 3, label: 'S2', seconds: 90, lines: [['room two', 2], ['room two again, a bit longer', 5]] },
+                { voiceIndex: 4, label: 'S3', seconds: 60, lines: [['third voice', 3]] },
+            ],
+            member: 2,
+            callVoice: true,
+            expectCall: false,
+            expectLabels: ['Room voice 1', 'Room voice 2'],
+            expectQuotes: [['“room two again, a bit longer”', '“room two”'], ['“third voice”']],
+            expectNoMe: true,
+            drive: [],
+        },
+        drive: [],
+        expectIdentityUnchanged: true,
+        expectGuests: [{ name: 'Ann Example', personId: P.ann }],
+        expectVoiceNames: [{ voiceIndex: 3, name: null }, { voiceIndex: 4, name: null }],
     },
     {
         name: 'twoPerson',
@@ -1019,19 +1078,35 @@ function writeVoices(outdir, talk, { plant = false, noClip = [], vecs = null } =
 // The room's voices (SAA-405 P5 R3), as a pipeline exit since R2b leaves them:
 // the transcript's mic lines, each 16 kHz clip (silentWav) listed in
 // mic-clips-<stem>.json by its cluster label, and mic-split-<stem>.json with
-// labels, no member and each mic line's voice. room.voices:
+// labels, no member (or room.member, picked by the print) and each mic line's
+// voice; and mic-diarize-<stem>.json, each line inside its voice's cluster,
+// which "This is me" (R4) makes the split again from. room.voices:
 // [{ voiceIndex, label, seconds, lines: [[text, seconds], …] }].
 function writeRoom(outdir, room) {
     const segments = [{ track: 'them', start_ms: 0, end_ms: 1000, text: 'hi' }];
     const lines = {};
+    const ranges = [];
     let at = 2000;
     for (const v of room.voices) {
         for (const [text, secs] of v.lines) {
             lines[String(segments.length)] = v.voiceIndex;
             segments.push({ track: 'me', start_ms: at, end_ms: at + secs * 1000, text });
+            ranges.push({ start: at / 1000, end: at / 1000 + secs, label: v.label });
             at += secs * 1000 + 500;
         }
     }
+    // A 1:1 call's far end, as diarize writes it whenever the tap's audio is
+    // there: one call voice, so the mic voices are numbered from 2
+    // (mic-split.js micVoiceBase), as room.voices are.
+    if (room.callVoice) {
+        fs.writeFileSync(path.join(outdir, `diarize-${STEM}.json`), JSON.stringify({ model: 'check', modelRevision: 'check', error: null,
+            segments: [{ start: 0, end: 1, voiceIndex: 1 }], voices: [{ voiceIndex: 1, sourceLabel: 'S1', totalSeconds: 600, clipRanges: [] }] }));
+    }
+    fs.writeFileSync(path.join(outdir, `mic-diarize-${STEM}.json`), JSON.stringify({
+        version: 1, modelRevision: 'check', error: null, segments: ranges,
+        clusters: room.voices.map((v) => ({ label: v.label, totalSeconds: v.seconds, status: 'kept' })),
+    }));
+    const member = room.member || null;
     fs.writeFileSync(path.join(outdir, `transcript-${STEM}.json`), JSON.stringify({ engine: 'whisper.cpp', model: 'check', segments, content: null, aec: null, autostop: null }));
     const clusters = {};
     for (const v of room.voices) {
@@ -1041,10 +1116,11 @@ function writeRoom(outdir, room) {
     }
     fs.writeFileSync(path.join(outdir, `mic-clips-${STEM}.json`), JSON.stringify({ version: 1, stem: STEM, input: 'aec', clusters }));
     fs.writeFileSync(path.join(outdir, `mic-split-${STEM}.json`), JSON.stringify({
-        version: 1, stem: STEM, own_print: false, member_label: null, member_by: null,
-        split: { voices: room.voices.map((v) => ({ voiceIndex: v.voiceIndex, totalSeconds: v.seconds })), memberVoiceIndex: null, solo: false },
+        version: 1, stem: STEM, own_print: !!member, member_label: member ? room.voices.find((v) => v.voiceIndex === member).label : null, member_by: member ? 'print' : null,
+        split: { voices: room.voices.map((v) => ({ voiceIndex: v.voiceIndex, totalSeconds: v.seconds })), memberVoiceIndex: member, solo: false },
         lines, labels: Object.fromEntries(room.voices.map((v) => [String(v.voiceIndex), v.label])),
     }));
+    return lines;
 }
 // What a pipeline exit writes since SAA-405 P5 R2b when the mic split found no
 // split (mic-split.js micSplitFileDoc): the waits hold for this file (R2c), so
@@ -1165,6 +1241,7 @@ async function runFixture(fx, n, ctx) {
     const failuresBefore = failures;
     if (fx.voices === 'ready') writeVoices(outdir, fx.talk, { noClip: fx.noClip || [], vecs: fx.voiceVecs || null });
     if (fx.room) writeRoom(outdir, fx.room);
+    let postsBeforeSave = null;
     // Voice prints on: the setting the opt-in screen writes (voice-prints.js
     // enable), and nothing else; no store.
     if (fx.printsOn) {
@@ -1715,7 +1792,8 @@ async function runFixture(fx, n, ctx) {
             if (!R.expectCall) check(t('no stop message in the window opened for the room\'s voices'), view.finding === null, JSON.stringify(view.finding));
             // The first room row's clip, played as the page plays it: its own
             // Audio, loaded under the window's content policy (media-src file:).
-            const clipFile = path.join(outdir, `voice-clip-${STEM}-mic-${R.voices[0].label}-1.wav`);
+            const firstRow = await ev(`Number(__check.q('#room-rows .voice-row[data-room-voice]').dataset.roomVoice)`);
+            const clipFile = path.join(outdir, `voice-clip-${STEM}-mic-${R.voices.find((v) => v.voiceIndex === firstRow).label}-1.wav`);
             const rate = fs.readFileSync(clipFile).readUInt32LE(24);
             await ev(`__check.q('#room-rows .voice-row .play').click()`);
             const clip = await ev(`new Promise((res) => {
@@ -1730,6 +1808,40 @@ async function runFixture(fx, n, ctx) {
             console.log(`      ${fx.name}: room clip ${JSON.stringify({ ...clip, sampleRate: rate })}`);
             check(t(`the first room row's clip loads in the window (${rate} Hz, ${clip.duration} s)`),
                 clip.ok && rate === 16000 && clip.src === 'file://' + clipFile && clip.duration === 0.1, JSON.stringify(clip));
+            // SAA-405 P5 R4: "This is me".
+            if (R.expectNoMe) {
+                const all = await ev(`__check.qa('#room-rows select').map((s) => [...s.options].map((o) => o.textContent.trim()))`);
+                check(t('with a member picked, no room row offers "This is me"'), all.length > 0 && all.every((o) => !o.includes('This is me')), JSON.stringify(all));
+            }
+            if (R.me) {
+                const sel = (i) => `#room-rows .voice-row[data-room-voice="${i}"]`;
+                const choose = (i, v) => ev(`(() => { const s = __check.q('${sel(i)} select'); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+                const state = () => ev(`({
+                  values: __check.qa('#room-rows .voice-row[data-room-voice]').map((r) => [Number(r.dataset.roomVoice), r.querySelector('select').value]),
+                  confirm: __check.qa('#room-rows .me-confirm').map((c) => ({ voice: Number(c.dataset.voice), text: c.querySelector('span').textContent.trim(), yes: c.querySelector('.me-yes') ? c.querySelector('.me-yes').textContent.trim() : null })),
+                  saveDisabled: __check.q('#save').disabled, hint: __check.q('#at-hint').textContent.trim() })`);
+                check(t('control: with no member picked, a room row offers "This is me" first'), view.options[0] === 'This is me', JSON.stringify(view.options));
+                await choose(R.me.first, '__me__');
+                await pause(200);
+                const s1 = await state();
+                console.log(`      ${fx.name}: this is me chosen ${JSON.stringify(s1)}`);
+                check(t(`"This is me" on voice ${R.me.first}: its row says "${ME_CONFIRM}" with "Yes, that's me", and Save is blocked with "${ME_HINT}"`),
+                    s1.confirm.length === 1 && s1.confirm[0].voice === R.me.first && s1.confirm[0].text === ME_CONFIRM && s1.confirm[0].yes === "Yes, that's me"
+                    && s1.saveDisabled === true && s1.hint === ME_HINT, JSON.stringify(s1));
+                await choose(R.me.then, '__me__');
+                await pause(200);
+                const s2 = await state();
+                console.log(`      ${fx.name}: this is me moved ${JSON.stringify(s2)}`);
+                check(t(`"This is me" chosen on voice ${R.me.then} leaves voice ${R.me.first}, which reads "Leave unnamed"; one line, on voice ${R.me.then}`),
+                    JSON.stringify(s2.values) === JSON.stringify([[R.me.first, ''], [R.me.then, '__me__']]) && s2.confirm.length === 1 && s2.confirm[0].voice === R.me.then, JSON.stringify(s2));
+                await ev(`__check.q('#room-rows .me-yes').click()`);
+                await pause(200);
+                const s3 = await state();
+                console.log(`      ${fx.name}: this is me confirmed ${JSON.stringify(s3)}`);
+                check(t('after "Yes, that\'s me", Save is allowed and the hint is gone; the line stays'),
+                    s3.saveDisabled === false && s3.hint === '' && s3.confirm.length === 1 && s3.confirm[0].text === ME_CONFIRM && s3.confirm[0].yes === null, JSON.stringify(s3));
+                postsBeforeSave = stub.posts.length;
+            }
             for (const step of R.drive) {
                 const sel = `#room-rows .voice-row[data-room-voice="${step.room}"]`;
                 await ev(`(() => { const s = __check.q('${sel} select'); s.value = '__someone__'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -1981,6 +2093,25 @@ async function runFixture(fx, n, ctx) {
         if (fx.expectVoiceNames) {
             const vpost = await waitFor(() => stub.posts.find((p) => p.voiceNames) || false, 10000);
             check(t('POST /captures carries the same voice names'), !!vpost && JSON.stringify(vpost.voiceNames.voices) === JSON.stringify(fx.expectVoiceNames), JSON.stringify(vpost && vpost.voiceNames));
+        }
+        // SAA-405 P5 R4: what "This is me" saved, and what went to the server.
+        if (fx.room && fx.room.expectMe) {
+            const me = fx.room.expectMe;
+            const vn = readJson(path.join(outdir, `voice-names-${STEM}.json`));
+            const entries = vn && Array.isArray(vn.voices) ? vn.voices : [];
+            check(t(`voice-names has no entry for voice ${me} ("This is me"), and no name "__me__" or "This is me"`),
+                entries.length > 0 && !entries.some((v) => v.voiceIndex === me) && !entries.some((v) => v.name === '__me__' || v.name === 'This is me'), JSON.stringify(entries));
+            const split = readJson(path.join(outdir, `mic-split-${STEM}.json`));
+            const transcript = readJson(path.join(outdir, `transcript-${STEM}.json`));
+            const want = transcript.segments.map((s, i) => (s.track === 'me' ? (split && split.lines[String(i)]) ?? null : undefined)).filter((x) => x !== undefined);
+            const post = await waitFor(() => [...stub.posts].reverse().find((p) => p.micSplit && p.micSplit.memberVoiceIndex === me) || false, 15000);
+            const got = post ? post.segments.filter((s) => s.track === 'me').map((s) => s.voiceIndex ?? null) : null;
+            console.log(`      ${fx.name}: this is me saved ${JSON.stringify({ split: split && { member_by: split.member_by, member: split.split.memberVoiceIndex, solo: split.split.solo, lines: split.lines }, postsBeforeSave, postsAfter: stub.posts.length, sentMember: post && post.micSplit.memberVoiceIndex, sentMeVoices: got })}`);
+            // main.js's own lines for this Save (the kept stderr on failure holds upload lines only).
+            for (const l of log.split('\n').filter((x) => /this is me:|: saved \(/.test(x))) console.log(`      ${fx.name}: app log: ${l}`);
+            check(t(`mic-split holds voice ${me} as the member (this_is_me, not solo), and the POST after Save carries that member and the same mic lines`),
+                !!split && split.member_by === 'this_is_me' && split.split.memberVoiceIndex === me && split.split.solo === false
+                && !!post && JSON.stringify(got) === JSON.stringify(want), JSON.stringify({ split, got, want }));
         }
         page.close();
     } catch (err) {

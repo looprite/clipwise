@@ -746,9 +746,11 @@ function run() {
         const wait2 = bodyOf('beginNamingDataWait');
         check('W2 beginNamingDataWait: namingReady with the window\'s mode and its room voices to name, the room voices by its mode, windowVoices decides what is sent; never only `if (data)`',
             /namingReady\(\{ mode: identityWindow\.mode, callReady, roomToName: roomVoiceIndexes\(OUTDIR, capture\.stem\)\.length > 0,\s*micSplitOnDisk: fs\.existsSync\(path\.join\(OUTDIR, `mic-split-\$\{capture\.stem\}\.json`\)\), callReadyAtMs, nowMs: Date\.now\(\) \}\);/.test(wait2)
-            && wait2.includes('roomVoicesForWindow(identityWindow.mode, roomFacts(OUTDIR, capture.stem))')
+            && wait2.includes('const facts = ready.capped ? null : roomFacts(OUTDIR, capture.stem);')
+            && wait2.includes('const room = facts ? roomVoicesForWindow(identityWindow.mode, facts) : [];')
             && wait2.includes('windowVoices({ namingData: data, stopMessage, micVoices: room })') && !wait2.includes('if (data) {')
-            && wait2.includes("send('identity:voices', { namingData: out.namingData, diarize: readDiarizeVoices(capture.stem), micVoices: out.micVoices })"), wait2.slice(0, 200));
+            // R4: "This is me" is offered with the room's voices only when roomFacts says so.
+            && /send\('identity:voices', \{ namingData: out\.namingData, diarize: readDiarizeVoices\(capture\.stem\), micVoices: out\.micVoices,\s*meOffered: !!facts && facts\.meOffered === true && out\.micVoices\.length > 0 \}\)/.test(wait2), wait2.slice(0, 200));
         const decide = bodyOf('decideForCapture');
         check('W3 decideForCapture: withRoomVoices from roomFacts (none when the wait ran out), before the decision is kept and logged',
             decide.includes('namingDecision.withRoomVoices(decision, { roomCount: room.voices.length, memberPicked: room.memberPicked })')
@@ -764,6 +766,69 @@ function run() {
         const reopen = bodyOf('reopenVoiceNaming');
         check('W4 reopenVoiceNaming: refused only with neither naming data nor room voices (hasVoicesToName)',
             reopen.includes('if (!hasVoicesToName(OUTDIR, stem)) {') && !reopen.includes('if (!readNamingData(OUTDIR, stem))'), reopen.slice(0, 200));
+    }
+
+    // ---- G. "This is me" (R4) ---------------------------------------------
+    {
+        // Call voices 1 and 2; mic voices S1 → 3, S2 → 4, S3 → 5, no print, so
+        // no member. Mic lines (transcript index: shares):
+        //   1 [10,20]  S1 60%, S2 40%   no member: unmarked; S1 the member: >50% → 3
+        //   2 [30,40]  S2 100%          4 either way
+        //   3 [50,60]  S1 100%          3 either way (another voice, then the member)
+        //   4 [70,80]  S1 15%, S3 85%   5 either way (the member at 20% or less)
+        //   5 [90,100] S1 30%, S3 70%   unmarked either way
+        const f = vpFolder();
+        const T = S2;
+        f.write(`transcript-${T}.json`, { engine: 'parakeet', model: 'check-model', content: { words: 6 },
+            segments: [them(0, 5), me(10, 20), me(30, 40), me(50, 60), me(70, 80), me(90, 100)] });
+        f.write(`diarize-${T}.json`, { model: 'm', modelRevision: 'r', error: null, segments: [{ start: 0, end: 5, voiceIndex: 1 }],
+            voices: [{ voiceIndex: 1, sourceLabel: 'S1', totalSeconds: 30, clipRanges: [] }, { voiceIndex: 2, sourceLabel: 'S2', totalSeconds: 20, clipRanges: [] }] });
+        f.write(`mic-diarize-${T}.json`, mic([kept('S1', 40, CLUSTER), kept('S2', 30, HOST), kept('S3', 25, [1, 0])],
+            [seg('S1', 10, 16), seg('S2', 16, 20), seg('S2', 30, 40), seg('S1', 50, 60), seg('S1', 70, 71.5), seg('S3', 71.5, 80), seg('S1', 90, 93), seg('S3', 93, 100)]));
+        f.write(`manifest-${T}.json`, { recording_id: 'ABCDEF01-2345-4678-89AB-CDEF01234568', started_at: '2026-10-31T11:00:00.000Z', tracks: [], permissions: {}, trigger_app: null });
+        f.write(`pipeline-${T}.json`, { steps: { classify: { detail: { classification: { verdict: 'both_present', concern: false, reason: 'check', excludedLabels: [], tracks: {}, thresholds: {} } } } } });
+        f.write(`identity-${T}.json`, { identity_version: 2, self: { name: 'Rowan Example' }, guests: [{ name: 'Ines Guestly' }], scope: 'work' });
+        const file = path.join(f.outdir, `mic-split-${T}.json`);
+        const readFile = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+        const first = ms.writeMicSplitFor({ outdir: f.outdir, stem: T, self: null });
+        const before = readFile();
+        const p1 = payloadMod.buildCapturePayload(f.outdir, T);
+        const r = ms.setMemberFor({ outdir: f.outdir, stem: T, voiceIndex: 3 });
+        const after = readFile();
+        const p2 = payloadMod.buildCapturePayload(f.outdir, T);
+        console.log(`     G before ${JSON.stringify({ member: before.split.memberVoiceIndex, member_by: before.member_by, lines: before.lines })}`);
+        console.log(`     G after  ${JSON.stringify({ set: r.set, reason: r.reason, member: after.split.memberVoiceIndex, member_by: after.member_by, member_label: after.member_label, solo: after.split.solo, lines: after.lines })}`);
+        check('G1 "This is me" on voice 3 makes the split again: the same voices and seconds, voice 3 the member (this_is_me, not solo), and the lines by the >50% rule (line 1 unmarked → 3; 2, 3 and 4 kept; 5 unmarked)',
+            first.sent && before.split.memberVoiceIndex === null && JSON.stringify(before.lines) === '{"2":4,"3":3,"4":5}'
+            && r.set && after.split.memberVoiceIndex === 3 && after.member_by === 'this_is_me' && after.member_label === 'S1' && after.split.solo === false
+            && JSON.stringify(after.split.voices) === JSON.stringify(before.split.voices) && JSON.stringify(after.labels) === JSON.stringify(before.labels)
+            && JSON.stringify(after.lines) === '{"1":3,"2":4,"3":3,"4":5}' && after.own_print === before.own_print && (fs.statSync(file).mode & 0o777) === 0o600,
+            JSON.stringify({ r: { set: r.set, reason: r.reason }, before, after }));
+        const strip = (p) => p.segments.map((s) => [s.track, s.startMs, s.endMs, s.text]);
+        const meVoices = (p) => p.segments.filter((s) => s.track === 'me').map((s) => s.voiceIndex ?? null);
+        console.log(`     G payloads ${JSON.stringify({ first: { micSplit: p1.micSplit, me: meVoices(p1) }, repeat: { micSplit: p2.micSplit, me: meVoices(p2) } })}`);
+        check('G2 the repeat\'s payload matches the first but for the member: the same mic voices and seconds, not solo, the same segments (track, times, text) and excluded tracks, the same call voices; its mic lines are the file\'s',
+            !!p1.micSplit && !!p2.micSplit && p1.micSplit.memberVoiceIndex === null && p2.micSplit.memberVoiceIndex === 3
+            && JSON.stringify(p1.micSplit.voices) === JSON.stringify(p2.micSplit.voices) && p1.micSplit.solo === false && p2.micSplit.solo === false
+            && JSON.stringify(strip(p1)) === JSON.stringify(strip(p2)) && JSON.stringify(p1.classification.excludedLabels) === JSON.stringify(p2.classification.excludedLabels)
+            && JSON.stringify(p1.voices) === JSON.stringify(p2.voices) && JSON.stringify(meVoices(p2)) === '[3,4,3,5,null]',
+            JSON.stringify({ p1: p1.micSplit, p2: p2.micSplit, me: meVoices(p2) }));
+    }
+    {
+        const counted = (f) => { const s = f.vp.load().self; return s ? s.count : 0; };
+        const f = withPrint();
+        callFiles(f, S2, { solo: false, ownPrint: true, memberLabel: 'S1', memberBy: 'this_is_me' });
+        const n0 = counted(f);
+        const r = f.vp.ingestHostPrint(S2);
+        const n1 = counted(f);
+        const c = withPrint();
+        callFiles(c, S2, { solo: false, ownPrint: true, memberLabel: 'S1', memberBy: 'print' });
+        const c0 = counted(c);
+        const rc = c.vp.ingestHostPrint(S2);
+        const c1 = counted(c);
+        console.log(`     G3 this_is_me: ${r} ${n0}→${n1}; control print: ${rc} ${c0}→${c1}`);
+        check('G3 a member set by "This is me" adds nothing to the own print (control: the same file picked by the print adds one)',
+            r === 'skipped_no_member' && n1 === n0 && rc === 'ingested_mic_cluster' && c1 === c0 + 1, JSON.stringify({ r, n0, n1, rc, c0, c1 }));
     }
 }
 
