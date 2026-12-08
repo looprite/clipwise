@@ -212,7 +212,63 @@ if arguments.count == 2, arguments[1] == "--check-mic-split" {
     expect("no far-end voices: similarity nil, nothing is bleed",
            classifyMicClusters([MicClusterIn(label: "S1", totalSeconds: 20, embedding: a)], farEnd: [])
                .map { "\($0.status)/\($0.bleedSimilarity.map { "\($0)" } ?? "nil")" }.joined(), "kept/nil")
-    let total = 10
+
+    // Clip ranges for kept mic clusters (SAA-405 R1). Seconds. S1's first two
+    // segments are 0.3 s apart (one stretch, as selectClips joins them); far-end
+    // speech cuts into S1 twice; bleed S4 talks over S2 at 24-25; S3 (6 s) and
+    // S4 each have stretches long enough for a clip if their status let them.
+    let micSegs: [(label: String, start: Double, end: Double)] = [
+        ("S1", 0, 10), ("S1", 10.3, 14), ("S1", 40, 53.5),
+        ("S2", 20, 27), ("S2", 60, 61),
+        ("S3", 30, 35),
+        ("S4", 24, 25), ("S4", 70, 80)]
+    let farEndSpeech: [(Double, Double)] = [(5.5, 8), (45, 50)]
+    let clipDecided = classifyMicClusters(
+        [MicClusterIn(label: "S1", totalSeconds: 90, embedding: a),
+         MicClusterIn(label: "S2", totalSeconds: 40, embedding: b),
+         MicClusterIn(label: "S3", totalSeconds: 6, embedding: b),
+         MicClusterIn(label: "S4", totalSeconds: 30, embedding: c)],
+        farEnd: [c])
+    let clips = micClipRanges(clipDecided, segments: micSegs, farEndSpeech: farEndSpeech)
+    func shown(_ r: [ClipRange]?) -> String { r.map { $0.map { "\($0.start)-\($0.end)" }.joined(separator: " ") } ?? "none" }
+    expect("clip fixture: kept, kept, under_min, bleed", clipDecided.map { $0.status }.joined(separator: ","), "kept,kept,under_min,bleed")
+    expect("S1 (kept): longest clean stretch first, one across its own 0.3 s gap, none over far-end speech",
+           shown(clips["S1"]), "8.0-14.0 0.0-5.5 40.0-45.0")
+    expect("S2 (kept): its clip stops where bleed S4 talks over it", shown(clips["S2"]), "20.0-24.0")
+    expect("S3 (under_min): no ranges", shown(clips["S3"]), "none")
+    expect("S4 (bleed): no ranges", shown(clips["S4"]), "none")
+    expect("ranges for kept clusters only", clips.keys.sorted().joined(separator: ","), "S1,S2")
+    // Inside its cluster: within one stretch of its own segments joined over
+    // gaps of 0.5 s or less; also 4-6 s, clear of every other mic cluster's
+    // segments and of far-end speech.
+    func stretches(_ label: String) -> [(Double, Double)] {
+        var out: [(Double, Double)] = []
+        for s in micSegs.filter({ $0.label == label }).sorted(by: { $0.start < $1.start }) {
+            if let last = out.last, s.start - last.1 <= 0.5 { out[out.count - 1].1 = max(last.1, s.end) } else { out.append((s.start, s.end)) }
+        }
+        return out
+    }
+    func inside(_ label: String, _ r: ClipRange) -> Bool { stretches(label).contains { $0.0 <= r.start && r.end <= $0.1 } }
+    func clear(_ label: String, _ r: ClipRange) -> Bool {
+        (micSegs.filter { $0.label != label }.map { ($0.start, $0.end) } + farEndSpeech).allSatisfy { r.end <= $0.0 || $0.1 <= r.start }
+    }
+    let misplaced = clips.flatMap { label, ranges in
+        ranges.filter { !inside(label, $0) || !clear(label, $0) || $0.end - $0.start < 4 || $0.end - $0.start > 6 }.map { "\(label):\($0.start)-\($0.end)" }
+    }
+    expect("every range inside its own cluster's stretches, 4-6 s, clear of other clusters and far-end speech",
+           misplaced.isEmpty ? "all" : misplaced.joined(separator: " "), "all")
+    expect("control: a range in another cluster's time is not inside S1",
+           "\(inside("S1", ClipRange(start: 20, end: 24)))/\(inside("S2", ClipRange(start: 20, end: 24)))", "false/true")
+    // The file as the run writes it (micClustersOut): clipRanges on a kept
+    // cluster, no such key on under_min or bleed.
+    let fileEncoder = JSONEncoder()
+    fileEncoder.outputFormatting = [.sortedKeys]
+    let encodedClusters = micClustersOut(clipDecided, clips: clips, keepEmbeddings: false).map {
+        try! JSONSerialization.jsonObject(with: try! fileEncoder.encode($0)) as! [String: Any]
+    }
+    expect("encoded: clipRanges counts by cluster (S1, S2, S3, S4)",
+           encodedClusters.map { ($0["clipRanges"] as? [Any]).map { "\($0.count)" } ?? "absent" }.joined(separator: ","), "3,1,absent,absent")
+    let total = 19
     print("\n\(total - failures)/\(total) passed")
     exit(failures == 0 ? 0 : 1)
 }
@@ -342,6 +398,26 @@ func classifyMicClusters(_ clusters: [MicClusterIn], farEnd: [[Float]]) -> [MicC
     }
 }
 
+// Clip ranges for naming each kept mic cluster (SAA-405 R1), chosen as the
+// call's voices' are (selectClips): from the cluster's own segments, never
+// over another mic cluster's speech, whatever that cluster's status (a short
+// or bleed voice underneath still colours the clip), and never over far-end
+// speech (the tap's segments). Under_min and bleed clusters get no entry.
+// Times are in the mic file this run split: the echo-cleaned copy when there
+// is one, else the raw mic (the output's `input`).
+func micClipRanges(
+    _ decided: [MicClusterDecision], segments: [(label: String, start: Double, end: Double)],
+    farEndSpeech: [(Double, Double)]
+) -> [String: [ClipRange]] {
+    var ranges: [String: [ClipRange]] = [:]
+    for d in decided where d.status == "kept" {
+        let own = segments.filter { $0.label == d.label }.map { ($0.start, $0.end) }
+        let others = segments.filter { $0.label != d.label }.map { ($0.start, $0.end) }
+        ranges[d.label] = selectClips(ownSegments: own, otherVoiceSegments: others, micSpeechRanges: farEndSpeech)
+    }
+    return ranges
+}
+
 struct MicClusterOut: Codable {
     let label: String
     let totalSeconds: Double
@@ -349,6 +425,19 @@ struct MicClusterOut: Codable {
     let bleedSimilarity: Float?
     // Kept clusters only, and only with CLIPWISE_SAVE_HOST_PRINT=1.
     let embedding: [Float]?
+    // Kept clusters only (SAA-405 R1): [] when no clean stretch was long
+    // enough; left out of the file for under_min and bleed.
+    let clipRanges: [ClipRange]?
+}
+
+// The clusters as the file carries them. --check-mic-split encodes these too.
+func micClustersOut(_ decided: [MicClusterDecision], clips: [String: [ClipRange]], keepEmbeddings: Bool) -> [MicClusterOut] {
+    decided.map {
+        MicClusterOut(label: $0.label, totalSeconds: $0.totalSeconds, status: $0.status,
+                      bleedSimilarity: $0.bleedSimilarity,
+                      embedding: keepEmbeddings && $0.status == "kept" ? $0.embedding : nil,
+                      clipRanges: clips[$0.label])
+    }
 }
 
 struct MicSegmentOut: Codable {
@@ -410,6 +499,14 @@ func runMicOnly(manager: OfflineDiarizerManager, modelRevision: String) async th
             ("diarize: mic-only cluster \(d.label) — \(String(format: "%.1f", d.totalSeconds))s, " +
                 "bleed_similarity=\(d.bleedSimilarity.map { String(format: "%.3f", $0) } ?? "none"), \(d.status)\n").data(using: .utf8)!)
     }
+    let clips = micClipRanges(
+        decided,
+        segments: micResult.segments.map { (label: $0.speakerId, start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds)) },
+        farEndSpeech: tapResult.segments.map { (Double($0.startTimeSeconds), Double($0.endTimeSeconds)) })
+    for d in decided where d.status == "kept" {
+        FileHandle.standardError.write(
+            "diarize: mic-only cluster \(d.label) — \(clips[d.label]?.count ?? 0) clip(s) selected for naming\n".data(using: .utf8)!)
+    }
     let keep = keepsVoiceEmbeddings(ProcessInfo.processInfo.environment)
     writeMicDiarize(MicDiarizeOut(
         version: 1, model: "fluidaudio-community-1", modelRevision: modelRevision,
@@ -417,11 +514,7 @@ func runMicOnly(manager: OfflineDiarizerManager, modelRevision: String) async th
         minimumVoiceSeconds: VoiceRules.minimumVoiceSeconds,
         bleedThreshold: VoiceRules.micBleedCosineThreshold,
         processingTimeSeconds: processingTime,
-        clusters: decided.map {
-            MicClusterOut(label: $0.label, totalSeconds: $0.totalSeconds, status: $0.status,
-                          bleedSimilarity: $0.bleedSimilarity,
-                          embedding: keep && $0.status == "kept" ? $0.embedding : nil)
-        },
+        clusters: micClustersOut(decided, clips: clips, keepEmbeddings: keep),
         segments: micResult.segments.map {
             MicSegmentOut(start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds), label: $0.speakerId)
         },
@@ -438,9 +531,13 @@ func runMicOnly(manager: OfflineDiarizerManager, modelRevision: String) async th
 // within this length range, single-voice only — no overlap with another
 // surviving voice's speech, and no overlap with any mic-track speech at all
 // (so the clip is never colored by the host also talking underneath it).
-let maxClipsPerVoice = 3
-let minClipSeconds: Double = 4.0
-let maxClipSeconds: Double = 6.0
+// Static members, as VoiceRules', so --check-mic-split near the top of this
+// file reads them set (SAA-405 R1): a top-level `let` there would still be 0.
+enum ClipRules {
+    static let maxClipsPerVoice = 3
+    static let minClipSeconds: Double = 4.0
+    static let maxClipSeconds: Double = 6.0
+}
 
 struct ClipRange: Codable {
     let start: Double
@@ -705,7 +802,8 @@ func subtractIntervals(_ window: (Double, Double), _ others: [(Double, Double)])
     return pieces
 }
 
-// Up to `maxClipsPerVoice` clean windows of `minClipSeconds`...`maxClipSeconds`
+// Up to `ClipRules.maxClipsPerVoice` clean windows of
+// `ClipRules.minClipSeconds`...`ClipRules.maxClipSeconds`
 // for one voice: single-voice only (no overlap with any other surviving
 // voice's segments) and no overlap with any mic-track speech at all
 // (micSpeechRanges), longest clean stretch first (SAA-195).
@@ -734,8 +832,8 @@ func selectClips(
     for run in runs {
         for clean in subtractIntervals(run, otherVoiceSegments + micSpeechRanges) {
             let cleanLength = clean.1 - clean.0
-            guard cleanLength >= minClipSeconds else { continue }
-            let clipEnd = cleanLength > maxClipSeconds ? clean.0 + maxClipSeconds : clean.1
+            guard cleanLength >= ClipRules.minClipSeconds else { continue }
+            let clipEnd = cleanLength > ClipRules.maxClipSeconds ? clean.0 + ClipRules.maxClipSeconds : clean.1
             candidates.append((clip: (clean.0, clipEnd), cleanLength: cleanLength))
         }
     }
@@ -743,7 +841,7 @@ func selectClips(
     // the (possibly trimmed) clip length, so a 20s clean run outranks a
     // barely-4s one even though both get trimmed to at most 6s.
     candidates.sort { $0.cleanLength > $1.cleanLength }
-    return candidates.prefix(maxClipsPerVoice).map { ClipRange(start: $0.clip.0, end: $0.clip.1) }
+    return candidates.prefix(ClipRules.maxClipsPerVoice).map { ClipRange(start: $0.clip.0, end: $0.clip.1) }
 }
 
 // What selectClips excludes mic time on, given this capture's host
