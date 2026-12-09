@@ -241,96 +241,84 @@ FAIL line, from a fresh detached worktree at the release commit:
   bundles. None needs models or audio.
 - After the build: `check-release-zip.sh`, in step 7.
 
-A release is a GitHub Release whose tag is `v<version>`, holding three files from
-`recorder/app/dist/`: `Clipwise-darwin-arm64-<version>.zip` (what installed copies update to: the
-app asks update.electronjs.org, which serves the newest release's zip), `Clipwise.dmg` (the disk
-image `notarize.sh` makes; `docs/member-setup.md` and "Installing the app" in the README have a new member
-open the .dmg from a link their admin sends) and `ffmpeg-9.0.2.tar.xz` (the ffmpeg source,
-THIRD_PARTY_NOTICES). `dist/` can also hold zips of earlier builds; only `<version>`'s goes up.
+A release is a GitHub Release whose tag is `v<version>`, holding three files that
+`release-build.sh` leaves in `~/clipwise-release/<version>/`: `Clipwise-darwin-arm64-<version>.zip`
+(what installed copies update to: the app asks update.electronjs.org, which serves the newest
+release's zip), `Clipwise.dmg` (the disk image `notarize.sh` makes; `docs/member-setup.md` and
+"Installing the app" in the README have a new member open the .dmg from a link their admin sends)
+and `ffmpeg-9.0.2.tar.xz` (the ffmpeg source, THIRD_PARTY_NOTICES). The folder also holds
+`SHA256SUMS` and `verification-build.txt`, which don't go up. The script removes its worktree, so
+the release's app isn't in `recorder/app/dist/`.
 
-**The build.** Built and notarized with the two steps above, in a worktree at the release commit.
-Its `build-info.json` gave the release commit and `dirty: false`. The release commit was put on
-`main` by a fast-forward, pushed by hash from that worktree, and confirmed by reading the remote
-ref:
+**The build and its checks** come from `release-build.sh <release commit>`, which refuses any
+commit that isn't `origin/main`. Its verification block records them: `build-info` (the release
+commit, `dirty=false`), the bundle compare, notarization of the app and the .dmg, `stapler`,
+`codesign` and `spctl` on both, the release zip unpacked (commit, `dirty`, version, stapler,
+codesign), `check-release-zip`, and each asset's bytes and SHA-256 (the `asset` lines). Those are
+the checks before publishing. They aren't repeated by hand.
 
-```sh
-git push origin <release commit, full hash>:refs/heads/main
-git ls-remote origin refs/heads/main          # <release commit>
-```
-
-**Checks before publishing,** each with its exit code:
-
-```sh
-xcrun stapler validate recorder/app/dist/Clipwise.app
-xcrun stapler validate recorder/app/dist/Clipwise.dmg
-codesign --verify --deep --strict --verbose=2 recorder/app/dist/Clipwise.app
-codesign --verify --strict --verbose=2 recorder/app/dist/Clipwise.dmg
-spctl --assess --type execute --verbose=2 recorder/app/dist/Clipwise.app                                  # source=Notarized Developer ID
-spctl --assess --type open --context context:primary-signature --verbose=2 recorder/app/dist/Clipwise.dmg # source=Notarized Developer ID
-```
-
-The zip, unpacked into a new empty folder outside the repo:
-
-```sh
-mkdir <new folder>
-ditto -x -k recorder/app/dist/Clipwise-darwin-arm64-<version>.zip <new folder>
-cat <new folder>/Clipwise.app/Contents/Resources/app/build-info.json      # the release commit, dirty false
-/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' <new folder>/Clipwise.app/Contents/Info.plist   # <version>
-xcrun stapler validate <new folder>/Clipwise.app
-codesign --verify --deep --strict <new folder>/Clipwise.app
-```
-
-And `release-zip.sh`'s own check, on copies in a folder outside the repo that it empties first
-(`all cases as expected`):
-
-```sh
-recorder/app/check-release-zip.sh recorder/app/dist/Clipwise.app <scratch folder>
-```
-
-**Notes.** A file outside the repo, in the shape of the previous release's notes: a first line
-`Clipwise <version>`, then one short user-facing line per change, each starting `- `.
+**Notes.** `~/clipwise-release/notes-<version>.md`, written before the draft, in the shape of the
+previous release's notes: a first line `Clipwise <version>`, then one short user-facing line per
+change, each starting `- `.
 
 **A draft first,** so the update feed does not see it yet:
 
 ```sh
+cd ~/clipwise-release/<version>
 gh release create v<version> --repo looprite/clipwise \
   --target <release commit, full hash> \
   --title <version> \
-  --notes-file <notes file> \
+  --notes-file ~/clipwise-release/notes-<version>.md \
   --draft \
-  recorder/app/dist/Clipwise-darwin-arm64-<version>.zip \
-  recorder/app/dist/Clipwise.dmg \
-  recorder/app/dist/ffmpeg-9.0.2.tar.xz
+  Clipwise-darwin-arm64-<version>.zip \
+  Clipwise.dmg \
+  ffmpeg-9.0.2.tar.xz
 gh release view v<version> --repo looprite/clipwise --json isDraft,tagName,name,body,assets
-git ls-remote origin refs/tags/v<version>     # nothing yet: the tag is made when it is published
+git -C ~/code/clipwise ls-remote origin refs/tags/v<version>     # nothing yet: the tag is made when it is published
 ```
 
-The view was compared with the local files: each asset's name, its `size` against the file's
-bytes, its `digest` against the file's SHA-256, and the body byte for byte against the notes file.
+Compare the view with the build: each asset's name, its `size` and `digest` against that asset's
+line in `verification-build.txt` (bytes, SHA-256), and the body byte for byte against the notes
+file.
 
-Then the three assets were downloaded again into a new empty folder outside the repo, and each
-one's size and SHA-256 matched against the local file. A control pair of two different files must
-not match:
+Then download the three assets again into a new, empty folder beside the build folder, never into
+the build folder itself (`mkdir` fails if the folder already exists). Each one's size and SHA-256
+must equal its `asset` line in the build's block. A control pair of two different files must not
+match:
 
 ```sh
-mkdir <new folder>
-gh release download v<version> --repo looprite/clipwise --dir <new folder>
-stat -f '%z %N' <new folder>/* recorder/app/dist/<each asset>     # equal sizes, pair by pair
-shasum -a 256 <new folder>/* recorder/app/dist/<each asset>       # equal SHA-256, pair by pair
-cmp <new folder>/Clipwise.dmg recorder/app/dist/ffmpeg-9.0.2.tar.xz   # control: differs
+mkdir ~/clipwise-release/redownload-<version>
+gh release download v<version> --repo looprite/clipwise --dir ~/clipwise-release/redownload-<version>
+cd ~/clipwise-release/redownload-<version>
+stat -f '%z %N' *          # each size equals its asset line in ../<version>/verification-build.txt
+shasum -a 256 *            # each SHA-256 equals its asset line there
+shasum -a 256 -c ../<version>/SHA256SUMS   # exit 0, three lines ending OK
+cmp Clipwise.dmg ../<version>/ffmpeg-9.0.2.tar.xz   # control: differs (exit 1)
 ```
 
 **Publish, then read back.** The publish command's output is not the confirmation:
 
 ```sh
 gh release edit v<version> --repo looprite/clipwise --draft=false
-git ls-remote origin refs/tags/v<version>     # <release commit>
+git -C ~/code/clipwise ls-remote origin refs/tags/v<version>     # <release commit>
 gh release list --repo looprite/clipwise --limit 3     # <version> marked Latest
 curl -s -w '\nhttp=%{http_code}\n' https://update.electronjs.org/looprite/clipwise/darwin-arm64/<previous version>
 # http=200, and its "url" ends in Clipwise-darwin-arm64-<version>.zip
 curl -s -w '\nhttp=%{http_code}\n' https://update.electronjs.org/looprite/clipwise/darwin-arm64/<version>
 # http=204: nothing newer than the new version
 ```
+
+**Cleanup** (SAA-264 decision 4), once every publish check above passes:
+
+```sh
+cd ~
+rm -r ~/clipwise-release/<version> ~/clipwise-release/redownload-<version> ~/clipwise-release/notes-<version>.md
+test -e ~/clipwise-release/<version>; echo $?              # 1
+test -e ~/clipwise-release/redownload-<version>; echo $?   # 1
+test -e ~/clipwise-release/notes-<version>.md; echo $?     # 1
+```
+
+`~/clipwise-release` itself stays, empty, for the next build.
 
 Not part of that release: installing it by hand on this Mac (installed copies update through the
 feed), and a server deploy (it changed nothing under `server/`).
