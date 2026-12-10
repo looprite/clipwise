@@ -77,6 +77,9 @@ let voicesExpanded = false;
 let addingFor = null;          // { voiceIndex, text } while "Add someone…" is open on a row
 let savedVoiceNames = [];      // names a rename starts from (voice-names-<stem>.json)
 let micVoices = [];            // the room's voices (SAA-405 P5 R3), from identity:voices
+// The room voices' indexes, for chooseVoice: a name is shared within a group,
+// never across the call's and the room's (SAA-417).
+const roomIndexes = () => micVoices.map((v) => v.voiceIndex);
 let roomExpanded = false;
 let typingFor = null;          // { voiceIndex, text } while "Someone else…" is open on a room row
 const roomTyped = new Set();   // names typed for room voices: names only, never chips
@@ -391,7 +394,7 @@ const suggestions = new Map();
 function suggestionChip(s, voicesShown) {
   const b = el('button', { type: 'button', className: 'suggestion', dataset: { voice: String(s.voiceIndex), personId: s.personId }, text: `Suggested: ${s.name}` });
   b.addEventListener('click', () => {
-    const r = ia.applySuggestion(field, choices, s, { voicesShown });
+    const r = ia.applySuggestion(field, choices, s, { voicesShown, roomIndexes: roomIndexes() });
     if (!r.chip) hint(r.refused === 'host' ? "That's you — you're added automatically." : '');
     render();
   });
@@ -434,7 +437,7 @@ function voiceRow(row) {
       addingFor = { voiceIndex: idx, text: '' };
     } else {
       if (addingFor && addingFor.voiceIndex === idx) addingFor = null;
-      ia.chooseVoice(choices, idx, select.value || null);
+      ia.chooseVoice(choices, idx, select.value || null, roomIndexes());
     }
     render();
   });
@@ -508,7 +511,7 @@ function roomRow(row) {
         typingFor = { voiceIndex: idx, text: '' };
       } else {
         if (typingFor && typingFor.voiceIndex === idx) typingFor = null;
-        ia.chooseVoice(choices, idx, select.value || null);
+        ia.chooseVoice(choices, idx, select.value || null, roomIndexes());
       }
     }
     render();
@@ -555,7 +558,7 @@ function nameRoomVoiceTyped() {
   const idx = typingFor.voiceIndex;
   typingFor = null;
   roomTyped.add(name);
-  ia.chooseVoice(choices, idx, name);
+  ia.chooseVoice(choices, idx, name, roomIndexes());
   render();
   return true;
 }
@@ -570,7 +573,7 @@ async function addSomeoneForVoice() {
   hint(r.refused ? REFUSED[r.refused] : '', !!r.refused);
   if (r.refused) { render(); return false; }
   addingFor = null;
-  ia.chooseVoice(choices, idx, r.chip.name);
+  ia.chooseVoice(choices, idx, r.chip.name, roomIndexes());
   render();
   return true;
 }
@@ -697,7 +700,7 @@ ipcRenderer.on('identity:voices', (_event, payload) => {
 let pendingVoicePrefill = [];
 function applyPrefill() {
   if (!field || pendingVoicePrefill.length === 0) return;
-  for (const s of pendingVoicePrefill) ia.applySuggestion(field, choices, s, { voicesShown: true });
+  for (const s of pendingVoicePrefill) ia.applySuggestion(field, choices, s, { voicesShown: true, roomIndexes: roomIndexes() });
   pendingVoicePrefill = [];
   render();
 }

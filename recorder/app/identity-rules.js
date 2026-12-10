@@ -649,14 +649,23 @@ function roomTypedName(text) {
     const name = peopleName.normalizeName(String(text || ''));
     return name && !hasAt(name) ? name : null;
 }
-// voiceIndex -> name | null. A name chosen for one voice moves off any other
-// voice that had it (SAA-195): no two voices share a name.
-function chooseVoice(choices, voiceIndex, name) {
+// voiceIndex -> name | null. Two voices of one group, the call's or the room's,
+// may carry the same name: voice separation can split one person into two
+// voices, and each then keeps its lines under that name (SAA-417). Across the
+// groups a name still moves (SAA-195): chosen for a call voice, it goes off any
+// room voice that had it, and the other way round. roomIndexes: the room
+// voices' indexes; any other index is a call voice. Required, [] when there are
+// none: a caller that leaves it out throws, rather than letting a room voice
+// and a call voice share a name.
+function chooseVoice(choices, voiceIndex, name, roomIndexes) {
+    if (!Array.isArray(roomIndexes)) throw new TypeError('chooseVoice: roomIndexes must be an array (the room voices\' indexes, [] for none)');
     choices.set(voiceIndex, name || null);
     if (!name) return choices;
+    const room = new Set(roomIndexes);
+    const inRoom = room.has(voiceIndex);
     const key = peopleName.nameKey(name);
     for (const [other, otherName] of choices) {
-        if (other !== voiceIndex && otherName && peopleName.nameKey(otherName) === key) choices.set(other, null);
+        if (other !== voiceIndex && room.has(other) !== inRoom && otherName && peopleName.nameKey(otherName) === key) choices.set(other, null);
     }
     return choices;
 }
@@ -682,11 +691,12 @@ function suggestionsForPage(list) {
 }
 // The tap: the person goes on the field as a chip with their person id and,
 // when the voices part is on screen, is chosen for that voice. -> { chip } or
-// { refused } (addPerson's: the host's own name, or no name).
-function applySuggestion(field, choices, s, { voicesShown = false } = {}) {
+// { refused } (addPerson's: the host's own name, or no name). roomIndexes as
+// chooseVoice's, required with voicesShown (chooseVoice throws without it).
+function applySuggestion(field, choices, s, { voicesShown = false, roomIndexes } = {}) {
     const r = addPerson(field, { id: s.personId, name: s.name });
     if (!r.chip) return r;
-    if (voicesShown) chooseVoice(choices, s.voiceIndex, r.chip.name);
+    if (voicesShown) chooseVoice(choices, s.voiceIndex, r.chip.name, roomIndexes);
     return r;
 }
 

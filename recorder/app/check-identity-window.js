@@ -261,6 +261,30 @@ const FIXTURES = [
         expectGuests: [{ name: 'Ann Example' }, { name: 'Bob Sample' }],
         expectVoiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: null }, { voiceIndex: 3, name: null }, { voiceIndex: 4, name: 'Gale Roomer' }, { voiceIndex: 5, name: null }],
     },
+    // SAA-417: one name on two voices. Ann on both call voices: both keep her
+    // (the control). Then Ann on room voice 3: the call voices are cleared, a
+    // name never crosses the call's and the room's groups. Then Ann on both
+    // call voices again, which clears room voice 3, and Save: voice-names and
+    // the POST carry Ann on voices 1 and 2.
+    {
+        name: 'sharedName',
+        preview: { matched: true, title: 'Split voice review', named: ['Ann Example', 'Bob Sample'], unnamed: [] },
+        voices: 'ready', talk: [1080, 660],
+        room: {
+            voices: [
+                { voiceIndex: 3, label: 'S1', seconds: 300, lines: [['the first room voice speaking', 6]] },
+                { voiceIndex: 4, label: 'S2', seconds: 120, lines: [['second room voice here', 5]] },
+            ],
+            expectCall: true,
+            expectLabels: ['Room voice 1', 'Room voice 2'],
+            expectQuotes: [['“the first room voice speaking”'], ['“second room voice here”']],
+            sharedName: 'Ann Example',
+            drive: [],
+        },
+        drive: [],
+        expectGuests: [{ name: 'Ann Example' }, { name: 'Bob Sample' }],
+        expectVoiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Ann Example' }, { voiceIndex: 3, name: null }, { voiceIndex: 4, name: null }],
+    },
     // SAA-405 P5 R3: a 1:1 call with room voices and no member: the room's group
     // only, no stop message; a room voice named, then "Leave all unnamed".
     {
@@ -1872,6 +1896,32 @@ async function runFixture(fx, n, ctx) {
                 await pause(200);
                 const values = await ev(`__check.qa('#room-rows select').map((s) => s.value)`);
                 check(t(`"Leave all unnamed" clears the room's choices too (${JSON.stringify(chosen)} before)`), chosen === R.leaveAll.choose && values.every((v) => v === ''), JSON.stringify(values));
+            }
+            if (R.sharedName) {
+                // SAA-417, driven in the window: each choice through its row's
+                // own select, as the member makes it.
+                const name = R.sharedName;
+                const pick = (sel) => ev(`(() => { const s = __check.q(${JSON.stringify(sel)}); s.value = ${JSON.stringify(name)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+                const call = (i) => `.voice-row[data-voice="${i}"] select`;
+                const roomSel = (i) => `#room-rows .voice-row[data-room-voice="${i}"] select`;
+                const values = () => ev(`({ call: __check.qa('#voice-rows .voice-row[data-voice]').map((r) => [Number(r.dataset.voice), r.querySelector('select').value]),
+                    room: __check.qa('#room-rows .voice-row[data-room-voice]').map((r) => [Number(r.dataset.roomVoice), r.querySelector('select').value]) })`);
+                await pick(call(1)); await pause(150);
+                await pick(call(2)); await pause(150);
+                const both = await values();
+                console.log(`      ${fx.name}: ${name} on call voices 1 and 2 ${JSON.stringify(both)}`);
+                check(t(`control: "${name}" chosen for call voice 2 after call voice 1 leaves it on both (one person split into two voices)`),
+                    JSON.stringify(both.call) === JSON.stringify([[1, name], [2, name]]) && both.room.every(([, v]) => v === ''), JSON.stringify(both));
+                await pick(roomSel(3)); await pause(150);
+                const crossed = await values();
+                console.log(`      ${fx.name}: then ${name} on room voice 3 ${JSON.stringify(crossed)}`);
+                check(t(`"${name}" chosen for room voice 3 clears both call voices: a name never crosses the call's and the room's groups`),
+                    JSON.stringify(crossed.call) === JSON.stringify([[1, ''], [2, '']]) && JSON.stringify(crossed.room) === JSON.stringify([[3, name], [4, '']]), JSON.stringify(crossed));
+                await pick(call(1)); await pause(150);
+                await pick(call(2)); await pause(150);
+                const back = await values();
+                check(t(`and "${name}" chosen for the call voices again clears room voice 3, ready to save on voices 1 and 2`),
+                    JSON.stringify(back.call) === JSON.stringify([[1, name], [2, name]]) && back.room.every(([, v]) => v === ''), JSON.stringify(back));
             }
         }
         if (fx.expectNoRoom) {

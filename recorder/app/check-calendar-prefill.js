@@ -160,7 +160,7 @@ const OFFLINE = { searched: false, results: [] };
     checkFn('s: applying one puts the person on the field with their person id and chooses them for the voice; without the voices part, the chip only', () => {
         const f1 = field();
         const c1 = new Map([[2, null]]);
-        const r1 = ia.applySuggestion(f1, c1, { voiceIndex: 2, personId: PA, name: 'Ann Example' }, { voicesShown: true });
+        const r1 = ia.applySuggestion(f1, c1, { voiceIndex: 2, personId: PA, name: 'Ann Example' }, { voicesShown: true, roomIndexes: [] });
         const f2 = field();
         const c2 = new Map([[2, null]]);
         ia.applySuggestion(f2, c2, { voiceIndex: 2, personId: PA, name: 'Ann Example' });
@@ -170,7 +170,7 @@ const OFFLINE = { searched: false, results: [] };
     checkFn('s: a suggestion carrying the host\'s own name is refused and nothing is chosen', () => {
         const f = field();
         const c = new Map([[1, null]]);
-        const r = ia.applySuggestion(f, c, { voiceIndex: 1, personId: PA, name: HOST }, { voicesShown: true });
+        const r = ia.applySuggestion(f, c, { voiceIndex: 1, personId: PA, name: HOST }, { voicesShown: true, roomIndexes: [] });
         return [r.refused === 'host' && f.chips.length === 0 && c.get(1) === null, JSON.stringify({ r, chips: f.chips.length })];
     });
     // main.js as text: the request is calendarPreviewBody's body, and a 200 reply
@@ -518,10 +518,38 @@ checkFn('v: a voice\'s choices are the named chips, then "Leave unnamed" and "Ad
     const got = ia.voiceOptions(f);
     return [JSON.stringify(got) === JSON.stringify(['Ann Example', 'Cy Person', 'Leave unnamed', 'Add someone…']), JSON.stringify(got)];
 });
-checkFn('v: a name chosen for a second voice moves to it; the first is left unnamed', () => {
+// SAA-417: one person split into two voices keeps their lines under one name.
+// Within a group a name is shared; across the call's and the room's it moves.
+checkFn('v: SAA-417, a name chosen for a second call voice is shared: both call voices keep it', () => {
     const choices = new Map([[1, 'Ann Example'], [2, null]]);
-    ia.chooseVoice(choices, 2, 'ann example');
-    return [choices.get(1) === null && choices.get(2) === 'ann example', JSON.stringify([...choices])];
+    ia.chooseVoice(choices, 2, 'ann example', []);
+    return [choices.get(1) === 'Ann Example' && choices.get(2) === 'ann example', JSON.stringify([...choices])];
+});
+checkFn('v: SAA-417 control, a different name on the second call voice leaves the first as it was', () => {
+    const choices = new Map([[1, 'Ann Example'], [2, null]]);
+    ia.chooseVoice(choices, 2, 'Bob Sample', []);
+    return [choices.get(1) === 'Ann Example' && choices.get(2) === 'Bob Sample', JSON.stringify([...choices])];
+});
+checkFn('v: SAA-417, two room voices may share a name too', () => {
+    const choices = new Map([[1, null], [5, 'Gale Roomer'], [6, null]]);
+    ia.chooseVoice(choices, 6, 'Gale Roomer', [5, 6]);
+    return [choices.get(5) === 'Gale Roomer' && choices.get(6) === 'Gale Roomer', JSON.stringify([...choices])];
+});
+checkFn('v: SAA-417, across the groups a name still moves: a room voice taking a call voice\'s name clears the call voice, and the other way round', () => {
+    const a = new Map([[1, 'Ann Example'], [2, 'Ann Example'], [5, null]]);
+    ia.chooseVoice(a, 5, 'Ann Example', [5]);
+    const b = new Map([[1, null], [5, 'Ann Example'], [6, 'Ann Example']]);
+    ia.chooseVoice(b, 1, 'Ann Example', [5, 6]);
+    return [a.get(1) === null && a.get(2) === null && a.get(5) === 'Ann Example'
+        && b.get(1) === 'Ann Example' && b.get(5) === null && b.get(6) === null, JSON.stringify({ a: [...a], b: [...b] })];
+});
+checkFn('v: SAA-417, chooseVoice without roomIndexes throws (no quiet default), and applySuggestion with the voices shown and none throws too', () => {
+    const outcome = (fn) => { try { fn(); return 'no throw'; } catch (err) { return `${err.name}: ${err.message}`; } };
+    const pid = '11111111-1111-4111-8111-111111111111';
+    const a = outcome(() => ia.chooseVoice(new Map([[1, null]]), 1, 'Ann Example'));
+    const b = outcome(() => ia.applySuggestion(field(), new Map([[1, null]]), { voiceIndex: 1, personId: pid, name: 'Ann Example' }, { voicesShown: true }));
+    const ok = (o) => o.startsWith('TypeError: chooseVoice: roomIndexes must be an array');
+    return [ok(a) && ok(b), JSON.stringify({ chooseVoice: a, applySuggestion: b })];
 });
 {
     // Shaped like voice-clips.ts NamingData: { recording_id, stem, generated_at,

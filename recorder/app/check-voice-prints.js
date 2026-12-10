@@ -1128,6 +1128,58 @@ function main() {
         return [ok, `${body.length} chars`];
     });
 
+    // SAA-417: two voices of one call named as one person enrol the longer only.
+    const linesFor = (vp, stem) => vp.readScoreLines().filter((l) => l.stem === stem);
+    const tallyFor = (vp, pid) => (vp.tallyPath && fs.existsSync(vp.tallyPath) ? (JSON.parse(fs.readFileSync(vp.tallyPath, 'utf8')).people || {})[pid] || [] : []);
+    add('84. SAA-417: two voices of one call mapped to one person (400 s and 90 s): only the 400 s voice is enrolled, the other refused same_person_shorter, and the call counts once', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN);
+        capture(fx, STEM1, { voices: [v(1, annCall(1), 400), v(2, annCall(2), 90)], guests: ['Ann Example'], voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Ann Example' }] });
+        const r = vp.enrolFromMapping(STEM1, { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_ANN }], them: null });
+        const p = vp.load().people[P_ANN];
+        const fromCall = p ? p.sources.filter((s) => s.stem === STEM1) : [];
+        const tally = tallyFor(vp, P_ANN);
+        const once = tally.filter((s) => s === STEM1).length === 1;
+        const lines = linesFor(vp, STEM1);
+        return [r.enrolled === 1 && fromCall.length === 1 && fromCall[0].voice === 1 && once
+            && lines.some((l) => l.voice === 2 && l.reason === 'same_person_shorter'), JSON.stringify({ r, fromCall: fromCall.map((s) => s.voice), tally, lines: lines.map((l) => [l.voice, l.reason]) })];
+    });
+    add('85. SAA-417 control: two voices of one call mapped to two people are both enrolled', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN, P_BOB);
+        capture(fx, STEM1, { voices: [v(1, ANN, 400), v(2, BOB, 90)], guests: ['Ann Example', 'Bob Sample'], voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Bob Sample' }] });
+        const r = vp.enrolFromMapping(STEM1, { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_BOB }], them: null });
+        const lines = linesFor(vp, STEM1);
+        return [r.enrolled === 2 && !lines.some((l) => /^same_person/.test(l.reason || '')), JSON.stringify({ r, lines: lines.map((l) => [l.voice, l.reason]) })];
+    });
+    add('86. SAA-417: a tie on seconds (200 s and 200 s) enrols neither, both refused same_person_tie, and the call is not counted for her', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN);
+        capture(fx, STEM1, { voices: [v(1, annCall(1), 200), v(2, annCall(2), 200)], guests: ['Ann Example'], voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Ann Example' }] });
+        const r = vp.enrolFromMapping(STEM1, { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_ANN }], them: null });
+        const p = vp.load().people[P_ANN];
+        const fromCall = p ? p.sources.filter((s) => s.stem === STEM1) : [];
+        const lines = linesFor(vp, STEM1);
+        const tie = (i) => lines.some((l) => l.voice === i && l.reason === 'same_person_tie');
+        const tally = tallyFor(vp, P_ANN);
+        return [r.enrolled === 0 && fromCall.length === 0 && tie(1) && tie(2) && !tally.includes(STEM1), JSON.stringify({ r, fromCall: fromCall.length, tally, lines: lines.map((l) => [l.voice, l.reason]) })];
+    });
+    add('87. SAA-417: the longer voice refused (matches_own_print) does not let the shorter in: it stays refused same_person_shorter', () => {
+        const fx = fixture();
+        const vp = on(fx);
+        firstCall(fx, vp, P_ANN);
+        ownPrintFiles(fx, STEM1, SELF);
+        vp.ingestHostPrint(STEM1);
+        capture(fx, STEM2, { voices: [v(1, plus(SELF, vector(7, 0.1)), 400), v(2, annCall(2), 90)], guests: ['Ann Example'], voiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Ann Example' }] });
+        const r = vp.enrolFromMapping(STEM2, { voices: [{ voiceIndex: 1, personId: P_ANN }, { voiceIndex: 2, personId: P_ANN }], them: null });
+        const lines = linesFor(vp, STEM2);
+        return [r.enrolled === 0 && lines.some((l) => l.voice === 1 && l.reason === 'matches_own_print') && lines.some((l) => l.voice === 2 && l.reason === 'same_person_shorter'),
+            JSON.stringify({ r, lines: lines.map((l) => [l.voice, l.reason]) })];
+    });
+
     for (const [name, fn] of cases) {
         const needsModule = !/^(2[2-5]|39|4[0-2]|5[1-4]|64|6[7-8]|7[0-2])\./.test(name);
         if (needsModule && !mod) { check(name, false, why); continue; }

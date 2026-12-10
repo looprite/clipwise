@@ -125,7 +125,7 @@ function isPersonId(x) {
 }
 
 // Which voices of one capture to enrol, and which to refuse with a reason. Pure.
-//   voices     diarize's voices: [{ voiceIndex, embedding }]
+//   voices     diarize's voices: [{ voiceIndex, embedding, totalSeconds }]
 //   mapping    the server's `people`: { voices: [{ voiceIndex, personId }], them }
 //   guestCount how many guests the capture's answer names
 //   self       the member's own print (a unit vector) or null
@@ -149,9 +149,31 @@ function decideEnrolment({ voices, mapping, guestCount, self, automatic = [] }) 
         if (s !== null && s >= SELF_MATCH_CUTOFF) return refused.push({ voice, reason: 'matches_own_print' });
         enrol.push({ voice, voiceIndex, personId, vec });
     };
+    // SAA-417: two voices of one call named as one person (a person split into
+    // two voices) enrol the longer only. If one pick was a slip, the print would
+    // learn someone else's voice and name them wrongly on later calls; a slip
+    // should cost this call's name, not the print. A tie on seconds, or seconds
+    // missing on either, enrols neither: there is no ground for picking. Decided
+    // before the other rules, so a refused longer voice never lets the shorter in.
+    const secondsOf = (i) => { const v = byIndex.get(i); return v && Number.isFinite(v.totalSeconds) ? v.totalSeconds : null; };
+    const keep = new Map(); // personId -> the one voiceIndex to enrol, or null for none
+    for (const m of mapped) {
+        if (keep.has(m.personId)) continue;
+        const same = mapped.filter((o) => o.personId === m.personId);
+        if (same.length < 2) continue;
+        const secs = same.map((o) => secondsOf(o.voiceIndex));
+        if (secs.some((s) => s === null)) { keep.set(m.personId, null); continue; }
+        const top = Math.max(...secs);
+        const longest = same.filter((o, k) => secs[k] === top);
+        keep.set(m.personId, longest.length === 1 ? longest[0].voiceIndex : null);
+    }
     for (const m of mapped) {
         const v = byIndex.get(m.voiceIndex);
         if (!v) { refused.push({ voice: m.voiceIndex, reason: 'no_diarize_voice' }); continue; }
+        if (keep.has(m.personId) && keep.get(m.personId) !== m.voiceIndex) {
+            refused.push({ voice: m.voiceIndex, reason: keep.get(m.personId) === null ? 'same_person_tie' : 'same_person_shorter' });
+            continue;
+        }
         consider(m.voiceIndex, m.voiceIndex, m.personId, v.embedding);
     }
     const mappedIndexes = new Set(mapped.map((m) => m.voiceIndex));
