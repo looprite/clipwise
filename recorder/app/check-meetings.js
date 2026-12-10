@@ -519,6 +519,58 @@ check('without the processing capture, the tray item is the newest ready meeting
     fs.rmSync(c8, { recursive: true, force: true });
 }
 
+// SAA-416: room voices in Recent meetings. Each a ready capture.
+//   RO1  a 1:1 call (one guest), no naming data, room voices 3 and 4, no member
+//   R12  a 12-09-like shape: call voices 1-4 named, voices 5 and 6 on the mic,
+//        6 the member (picked by the print), 5 with no entry
+//   RAN  the same with voice 5 answered (left unnamed)
+//   RNL  a 1:1 call, a split without labels (0.1.202612062241), no naming data
+//   RSO  a 1:1 call, a solo split (the member alone on the mic)
+{
+    const ia = require('./identity-answer.js');
+    const c9 = fs.mkdtempSync(path.join(os.tmpdir(), 'clipwise-meetings-room-check-'));
+    const cw = (name, doc) => fs.writeFileSync(path.join(c9, name), JSON.stringify(doc));
+    const call = (stem, guests) => {
+        cw(`manifest-${stem}.json`, { started_at: stem, tracks: [{ duration_s: 1800 }] });
+        cw(`pipeline-${stem}.json`, { db_recording_id: `rid-${stem}`, updated_at: new Date(NOW - 3600e3).toISOString(), steps: { transcribe: { state: 'ok' }, ingest: { state: 'ok' }, diarize: { state: 'ok' } } });
+        cw(`transcript-${stem}.json`, { segments: [{}, {}, {}] });
+        cw(`identity-${stem}.json`, { self: { name: 'Jon Example' }, guests: guests.map((name) => ({ name })), scope: 'work' });
+    };
+    const split = (stem, { voices, member = null, solo = false, labels = true }) => cw(`mic-split-${stem}.json`, {
+        version: 1, stem, own_print: member !== null, member_label: member === null ? null : 'S1', member_by: member === null ? null : (solo ? 'solo' : 'print'),
+        split: { voices: voices.map((n) => ({ voiceIndex: n, totalSeconds: 30 })), memberVoiceIndex: member, solo }, lines: {},
+        ...(labels ? { labels: Object.fromEntries(voices.map((n, k) => [String(n), `S${k + 1}`])) } : {}) });
+    const names = (stem, list) => cw(`voice-names-${stem}.json`, { voice_names_version: 1, stem, voices: list.map(([voiceIndex, name]) => ({ voiceIndex, name })) });
+    const RO1 = '2026-03-05T10-00-00Z', R12 = '2026-03-05T11-00-00Z', RAN = '2026-03-05T12-00-00Z', RNL = '2026-03-05T13-00-00Z', RSO = '2026-03-05T14-00-00Z';
+    call(RO1, ['Ann Example']); split(RO1, { voices: [3, 4] });
+    for (const s of [R12, RAN]) {
+        call(s, ['Ann Example', 'Bob Example']);
+        cw(`voices-${s}.json`, { voices: [1, 2, 3, 4].map((voiceIndex) => ({ voiceIndex })) });
+        split(s, { voices: [5, 6], member: 6 });
+    }
+    names(R12, [[1, 'Ann Example'], [2, 'Bob Example'], [3, null], [4, null]]);
+    names(RAN, [[1, 'Ann Example'], [2, 'Bob Example'], [3, null], [4, null], [5, null]]);
+    call(RNL, ['Ann Example']); split(RNL, { voices: [3, 4], labels: false });
+    call(RSO, ['Ann Example']); split(RSO, { voices: [3], member: 3, solo: true });
+    const rows = Object.fromEntries(listMeetings(c9, NOW).map((r) => [r.stem, r]));
+    const tray = ia.pendingVoiceNamingStems(c9);
+    const shown = (stem) => JSON.stringify({ state: rows[stem] && rows[stem].state, namingPending: rows[stem] && rows[stem].namingPending, canFix: rows[stem] && rows[stem].canFix, line: rows[stem] && rows[stem].line, inTray: tray.includes(stem) });
+    for (const s of [RO1, R12, RAN, RNL, RSO]) console.log(`      ${s}: ${shown(s)}`);
+    check('SAA-416 m1: a room-only 1:1 call (one guest, room voices, no naming data) can be fixed, and says voices not named yet',
+        !!rows[RO1] && rows[RO1].state === 'ready' && rows[RO1].canFix === true && rows[RO1].namingPending === true && rows[RO1].line === 'voices not named yet', shown(RO1));
+    check('SAA-416 m2: a 12-09-like shape (call voices named, member picked by print, room voice 5 unanswered) is pending and can be fixed',
+        !!rows[R12] && rows[R12].canFix === true && rows[R12].namingPending === true && rows[R12].line === 'voices not named yet', shown(R12));
+    check('SAA-416 m3: control, room voice 5 answered too: not pending, Fix names kept',
+        !!rows[RAN] && rows[RAN].canFix === true && rows[RAN].namingPending === false && rows[RAN].line === '', shown(RAN));
+    check('SAA-416 m4: control, a split without labels and no naming data: nothing to fix, not pending',
+        !!rows[RNL] && rows[RNL].canFix === false && rows[RNL].namingPending === false, shown(RNL));
+    check('SAA-416 m5: control, a solo split on a 1:1 call: nothing to fix, not pending',
+        !!rows[RSO] && rows[RSO].canFix === false && rows[RSO].namingPending === false, shown(RSO));
+    check('SAA-416 m6: each row is pending exactly when the tray lists it',
+        [RO1, R12, RAN, RNL, RSO].every((s) => !!rows[s] && rows[s].namingPending === tray.includes(s)), [RO1, R12, RAN, RNL, RSO].map(shown).join(' '));
+    fs.rmSync(c9, { recursive: true, force: true });
+}
+
 // SAA-258: "Change attendees…" shows on a row with a saved answer,
 // and not on one without or one whose upload has failed; and what a correction
 // corrects (correctsFor). The server holds A. B1 is a correction made offline

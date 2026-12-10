@@ -118,7 +118,8 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { IDENTITY_WINDOW } = require('./identity-rules.js');
-const { pendingVoiceNamingStems, pendingIdentityStems } = require('./identity-answer.js');
+const { pendingVoiceNamingStems, pendingIdentityStems, voicesToName } = require('./identity-answer.js');
+const { voiceNamingLabel } = require('./tray-menu.js');
 const { STATEMENT_VERSION } = require('./voice-prints.js');
 
 const HERE = __dirname;
@@ -337,6 +338,43 @@ const FIXTURES = [
         expectGuests: [{ name: 'Ann Example', personId: P.ann }],
         expectVoiceNames: [{ voiceIndex: 3, name: null }, { voiceIndex: 4, name: null }],
     },
+    // SAA-416: a 12-09-like shape, opened as the tray's pending item opens it
+    // (reopenVoiceNaming(stem); with a voice-names answer on disk, the switch's
+    // :voices saves the same way, main.js identity:submit's rename). Four call
+    // voices, named; the mic's voices 5 and 6, 6 the member picked by the print;
+    // room voice 5 has no entry. Before launch: pending, labelled "Name 1 room
+    // voice…". Open: "In the room" holds voice 5 alone, the member's 6 no row.
+    {
+        name: 'roomPending',
+        open: 'voices',
+        preview: null,
+        saved: {
+            identity_version: 2, recording_id: 'CHECK-WINDOW-RP', stem: STEM, answered_at: '2026-11-01T15:44:00.000Z',
+            self: { name: HOST, source: 'account_display_name' },
+            guests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Bob Sample', personId: P.bob }],
+            scope: 'work',
+        },
+        voices: 'ready', talk: [900, 600, 300, 200],
+        plantVoiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Bob Sample' }, { voiceIndex: 3, name: null }, { voiceIndex: 4, name: null }],
+        expectPendingLabel: 'Name 1 room voice… — T',
+        room: {
+            voices: [
+                { voiceIndex: 5, label: 'S1', seconds: 60, lines: [['the room voice says this at some length', 7], ['and a shorter one', 3]] },
+                { voiceIndex: 6, label: 'S2', seconds: 300, lines: [['the member speaking', 5]] },
+            ],
+            member: 6,
+            expectCall: true,
+            expectRoomVoices: [5],
+            expectLabels: ['Room voice 1'],
+            expectQuotes: [['“the room voice says this at some length”', '“and a shorter one”']],
+            expectNoMe: true,
+            drive: [],
+        },
+        drive: [],
+        expectIdentityUnchanged: true,
+        expectGuests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Bob Sample', personId: P.bob }],
+        expectVoiceNames: [{ voiceIndex: 1, name: 'Ann Example' }, { voiceIndex: 2, name: 'Bob Sample' }, { voiceIndex: 3, name: null }, { voiceIndex: 4, name: null }, { voiceIndex: 5, name: null }],
+    },
     {
         name: 'twoPerson',
         preview: { matched: true, title: 'Ann / Jon', named: ['Ann Example'], unnamed: [] },
@@ -454,6 +492,10 @@ const FIXTURES = [
             scope: 'work',
         },
         voices: 'ready', talk: [900, 400],
+        // SAA-416, the control for roomPending: a call-only call, pending and
+        // opened the same way, has no "In the room".
+        expectPendingLabel: 'Name 2 voices… — T',
+        expectNoRoom: true,
         drive: [{ voice: 1, choose: 'Ann Example' }],
         expectIdentityUnchanged: true,
         expectGuests: [{ name: 'Ann Example', personId: P.ann }, { name: 'Bob Sample', personId: P.bob }],
@@ -1250,6 +1292,15 @@ async function runFixture(fx, n, ctx) {
     }
     const identityFile = path.join(outdir, `identity-${STEM}.json`);
     if (fx.saved) fs.writeFileSync(identityFile, JSON.stringify(fx.saved, null, 2) + '\n');
+    // SAA-416: before the window opens, the capture is on the tray's pending
+    // list and its item reads as main.js renderTray labels it (the time stands
+    // in as "T"; check-mic-split W6 holds renderTray to this call).
+    if (fx.expectPendingLabel) {
+        const pending = pendingVoiceNamingStems(outdir).includes(STEM);
+        const label = voiceNamingLabel(voicesToName(outdir, STEM), 'T');
+        check(`${fx.name}: on the tray's pending list, its item labelled "${fx.expectPendingLabel}"`, pending && label === fx.expectPendingLabel,
+            JSON.stringify({ pending, label, left: voicesToName(outdir, STEM) }));
+    }
 
     const stub = ctx.stub.state;
     stub.offline = !!fx.offline;
@@ -1742,6 +1793,13 @@ async function runFixture(fx, n, ctx) {
             check(t('a room row\'s choices are the chips, "Leave unnamed" and "Someone else…"'),
                 view.options.includes('Leave unnamed') && view.options[view.options.length - 1] === 'Someone else…' && !view.options.includes('Add someone…'), JSON.stringify(view.options));
             if (R.expectMore) check(t(`the room group shows two rows and "${R.expectMore}"`), view.more === R.expectMore && view.labels.length === 2, JSON.stringify(view.more));
+            if (R.expectRoomVoices) {
+                // SAA-416: which voices "In the room" holds, by index.
+                const held = await ev(`__check.qa('#room-rows .voice-row[data-room-voice]').map((r) => Number(r.dataset.roomVoice))`);
+                check(t(`"In the room" holds voice ${R.expectRoomVoices.join(', ')} alone${R.member ? `, the member's voice ${R.member} no row` : ''}, and no "+N more"`),
+                    view.roomShown && view.roomHead === 'In the room' && JSON.stringify(held) === JSON.stringify(R.expectRoomVoices) && !held.includes(R.member) && view.more === null,
+                    JSON.stringify({ held, roomShown: view.roomShown, more: view.more }));
+            }
             if (!R.expectCall) check(t('no stop message in the window opened for the room\'s voices'), view.finding === null, JSON.stringify(view.finding));
             // The first room row's clip, played as the page plays it: its own
             // Audio, loaded under the window's content policy (media-src file:).
@@ -1815,6 +1873,12 @@ async function runFixture(fx, n, ctx) {
                 const values = await ev(`__check.qa('#room-rows select').map((s) => s.value)`);
                 check(t(`"Leave all unnamed" clears the room's choices too (${JSON.stringify(chosen)} before)`), chosen === R.leaveAll.choose && values.every((v) => v === ''), JSON.stringify(values));
             }
+        }
+        if (fx.expectNoRoom) {
+            // SAA-416, roomPending's control: no room group, no room rows.
+            const noRoom = await ev(`(() => { const g = __check.q('#room-group'); return { shown: !!g && g.offsetParent !== null, rows: __check.qa('[data-room-voice]').length, callRows: __check.qa('.voice-row[data-voice]').length }; })()`);
+            check(t('control: a call-only call opened the same way shows no "In the room" and no room rows, its call rows there'),
+                !noRoom.shown && noRoom.rows === 0 && noRoom.callRows >= 2, JSON.stringify(noRoom));
         }
         if (fx.voices === 'outcome') {
             const before = await ev(`__check.q('#voices-finding') ? __check.q('#voices-finding').textContent.trim() : null`);
@@ -1940,7 +2004,8 @@ async function runFixture(fx, n, ctx) {
         // answered_at); with no chip changed, the saved one stays as it was.
         let saved;
         if (fx.expectIdentityUnchanged) {
-            await waitFor(() => readJson(path.join(outdir, `voice-names-${STEM}.json`)), 8000);
+            // A planted voice-names answer is there before Save: wait for the new one.
+            await waitFor(() => { const d = readJson(path.join(outdir, `voice-names-${STEM}.json`)); return d && (!fx.plantVoiceNames || d.answered_at !== '2026-11-01T15:45:00.000Z') ? d : false; }, 8000);
             saved = readJson(identityFile);
             check(t('with no chip changed, Save leaves the saved answer as it was (no correction sent)'),
                 JSON.stringify(saved) === JSON.stringify(fx.saved), JSON.stringify(saved));

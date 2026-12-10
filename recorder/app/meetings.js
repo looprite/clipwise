@@ -14,7 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const { classifyCapture, captureStems, trashedStems, meetingTitle, stemTimeMs, readJson } = require('./last-meeting.js');
-const { namingSettled } = require('./identity-answer.js');
+const { voicesToName, roomVoiceIndexes } = require('./identity-answer.js');
 
 const DAYS = 7;
 
@@ -86,7 +86,10 @@ function listMeetings(dir, now = Date.now(), days = DAYS, opts = {}) {
         const participants = participantsFor(dir, stem);
         const hasVoices = fs.existsSync(path.join(dir, `voices-${stem}.json`));
         const named = fs.existsSync(path.join(dir, `voice-names-${stem}.json`));
-        const settled = namingSettled(dir, stem);
+        // The tray's answer (SAA-416): call voices and room voices still to name.
+        const left = voicesToName(dir, stem);
+        const pending = left.callPending || left.room > 0;
+        const canName = hasVoices || roomVoiceIndexes(dir, stem).length > 0;
         const row = {
             stem,
             startedAtMs,
@@ -101,12 +104,14 @@ function listMeetings(dir, now = Date.now(), days = DAYS, opts = {}) {
             // Anything finished or given up on can go to the trash; a capture
             // still recording or processing cannot (SAA-154).
             canTrash: c.state !== 'pending',
-            // Naming data exists only for a call diarize split into voices. A
-            // one-guest call has nothing to name unless its voices were named
-            // anyway (namingSettled, SAA-255).
-            canFix: hasVoices && (named || !settled),
+            // Naming data exists only for a call diarize split into voices; room
+            // voices only for a split with labels (readRoomSplit). A one-guest
+            // call has nothing to name on the call side unless its voices were
+            // named anyway (namingSettled, SAA-255); its room voices still are
+            // (SAA-416), so a 1:1 call with room voices can be fixed.
+            canFix: canName && (named || pending),
             hasNames: named,
-            namingPending: hasVoices && !settled,
+            namingPending: pending,
             // A saved answer can be corrected (SAA-258); an unanswered call is
             // answered through its tray item instead. Not while its upload has
             // failed: the queue doesn't send that capture again, so a correction

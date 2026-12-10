@@ -131,6 +131,24 @@ function pendingIdentityLabel({ startedAtMs, title, autoStopped, nowMs }, time, 
     return `Who was on ${call}${named}…${autoStopped ? ' (auto-stopped)' : ''}`;
 }
 
+// The item for a call with voices still to name (SAA-416). left is
+// identity-answer.js voicesToName's { call, room }; when is the call's time as
+// main.js stemRelativeTime gives it.
+//   call only   "Name N voice(s)… — <when>"   (as before SAA-416)
+//   room only   "Name N room voice(s)… — <when>"
+//   both        "Name N voice(s) + M room voice(s)… — <when>"
+// With nothing counted (naming data that can't be read) it reads as call only,
+// "Name 0 voices…", as before.
+function voiceNamingLabel(left, when) {
+    const call = left && Number.isInteger(left.call) && left.call > 0 ? left.call : 0;
+    const room = left && Number.isInteger(left.room) && left.room > 0 ? left.room : 0;
+    const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    const what = room > 0 && call > 0 ? `${count(call, 'voice')} + ${count(room, 'room voice')}`
+        : room > 0 ? count(room, 'room voice')
+            : count(call, 'voice');
+    return `Name ${what}… — ${when}`;
+}
+
 // The permission finding as the menu shows it (SAA-271 edges 1 and 2). issue is
 // main.js's permissionIssue: { denied, note, dismissed }. Dismiss warning takes
 // away the ⚠, the note line and itself, never the "Open … settings…" items: they
@@ -147,4 +165,4 @@ function permissionView(issue) {
     };
 }
 
-module.exports = { trayMenuOrder, startStopLabel, trayStatusLine, dayAndTime, localDateChanged, aboutDialog, pendingIdentityLabel, permissionView, NOTE_KEYS, PROMPT_KEYS };
+module.exports = { trayMenuOrder, startStopLabel, trayStatusLine, dayAndTime, localDateChanged, aboutDialog, pendingIdentityLabel, voiceNamingLabel, permissionView, NOTE_KEYS, PROMPT_KEYS };

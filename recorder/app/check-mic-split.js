@@ -24,6 +24,8 @@
 // F: the room's voices in the waits, the decision and the tray (R2c):
 //    voice-naming-wait.js, naming-decision.js withRoomVoices, identity-answer.js's
 //    pending list against a fixture folder, and main.js's wiring as written (W).
+//    F24-F30 and W6 (SAA-416): what is left to name (identity-answer.js
+//    voicesToName) and the tray item's label (tray-menu.js voiceNamingLabel).
 // Every name here is invented. Every temporary folder is removed before the
 // run exits, pass or fail, and printed as "temp: <path>". The modules are
 // required inside run(), so on code without them the run fails.
@@ -736,6 +738,54 @@ function run() {
         check('F23 an older call with naming data and no mic-split file, from the tray → identity:voices at the first tick, not after 30 s; control: the stop window waits its 30 s',
             older.sent === 'identity:voices' && older.atMs === 0 && older.namingData.voices.length === 2 && older.micVoices.length === 0
             && olderStop.sent === 'identity:voices' && olderStop.atMs === 30000, JSON.stringify({ older, olderStop }));
+
+        // SAA-416: what the tray's item says, from voicesToName through
+        // tray-menu.js voiceNamingLabel, as main.js renderTray makes it (W6).
+        const trayMenu = require('./tray-menu.js');
+        const fourCallVoices = (stem) => put(`voices-${stem}.json`, { stem, voices: [1, 2, 3, 4].map((n) => ({ voiceIndex: n, clipPaths: [], lines: [] })) });
+        const S1209 = '2026-12-03T13-37-48Z', RO = '2026-12-03T10-00-00Z', BOTH = '2026-12-03T11-00-00Z', CO = '2026-12-03T12-00-00Z',
+            ALL = '2026-12-03T14-00-00Z', NL = '2026-12-03T15-00-00Z';
+        // A 12-09-like shape: four call voices, named; the mic's voices 5 and 6,
+        // 6 the member picked by the print; room voice 5 has no entry.
+        fourCallVoices(S1209); names(S1209, [[1, 'Ines Guestly'], [2, 'Tomas Sample'], [3, null], [4, null]]);
+        put(`mic-split-${S1209}.json`, room(S1209, { member: 6, voices: [5, 6] }));
+        put(`mic-split-${RO}.json`, room(RO));                                          // room only: no naming data, no member
+        callVoices(BOTH); put(`mic-split-${BOTH}.json`, room(BOTH, { member: 3 }));      // call voices and room voice 4 to name
+        callVoices(CO);                                                                 // call only: no mic-split file
+        callVoices(ALL); put(`mic-split-${ALL}.json`, room(ALL, { member: 3 })); names(ALL, [[1, 'Ines Guestly'], [2, null], [4, null]]);
+        callVoices(NL); put(`mic-split-${NL}.json`, room(NL, { labels: false }));      // the released app's split, no labels
+        const pending2 = answers.pendingVoiceNamingStems(dir);
+        const left = (stem) => answers.voicesToName(dir, stem);
+        const label = (stem, when = '9:00 AM') => trayMenu.voiceNamingLabel(left(stem), when);
+        // The label before SAA-416 (main.js at fd07023), for the controls.
+        const before416 = (stem, when = '9:00 AM') => { const d = answers.readNamingData(dir, stem); const count = d && Array.isArray(d.voices) ? d.voices.length : 0; return `Name ${count} voice${count === 1 ? '' : 's'}… — ${when}`; };
+        for (const [n, s] of [['12-09-like', S1209], ['room only', RO], ['both', BOTH], ['call only', CO], ['all answered', ALL], ['no labels', NL], ['no labels, room only (D)', D]]) {
+            console.log(`     ${n}: ${JSON.stringify(left(s))} pending=${pending2.includes(s)} label=${JSON.stringify(label(s))} before=${JSON.stringify(before416(s))}`);
+        }
+        check('F24 a 12-09-like shape (call voices named, member picked by print, room voice 5 unanswered) → pending, "Name 1 room voice… — 8:37 AM" (before: "Name 4 voices…")',
+            pending2.includes(S1209) && JSON.stringify(left(S1209)) === '{"callPending":false,"call":0,"room":1}'
+            && label(S1209, '8:37 AM') === 'Name 1 room voice… — 8:37 AM' && before416(S1209, '8:37 AM') === 'Name 4 voices… — 8:37 AM',
+            JSON.stringify({ left: left(S1209), label: label(S1209, '8:37 AM') }));
+        check('F25 room only (a 1:1 call, no naming data, no member) → "Name 2 room voices… — 9:00 AM" (before: "Name 0 voices…")',
+            pending2.includes(RO) && JSON.stringify(left(RO)) === '{"callPending":false,"call":0,"room":2}' && label(RO) === 'Name 2 room voices… — 9:00 AM',
+            JSON.stringify({ left: left(RO), label: label(RO) }));
+        check('F26 both: two call voices unanswered and room voice 4 → "Name 2 voices + 1 room voice… — 9:00 AM"',
+            pending2.includes(BOTH) && JSON.stringify(left(BOTH)) === '{"callPending":true,"call":2,"room":1}' && label(BOTH) === 'Name 2 voices + 1 room voice… — 9:00 AM',
+            JSON.stringify({ left: left(BOTH), label: label(BOTH) }));
+        check('F27 control, call only (no mic-split file): "Name 2 voices… — 9:00 AM", the same string as before SAA-416',
+            pending2.includes(CO) && JSON.stringify(left(CO)) === '{"callPending":true,"call":2,"room":0}' && label(CO) === 'Name 2 voices… — 9:00 AM' && label(CO) === before416(CO),
+            JSON.stringify({ left: left(CO), label: label(CO), before: before416(CO) }));
+        check('F28 control, all answered (call voices and room voice 4 have entries) → nothing left, not pending',
+            !pending2.includes(ALL) && JSON.stringify(left(ALL)) === '{"callPending":false,"call":0,"room":0}', JSON.stringify({ left: left(ALL), pending: pending2 }));
+        check('F29 control, a split without labels (0.1.202612062241): its room voices are not counted; with call voices "Name 2 voices… — 9:00 AM" as before, room only (D) nothing and not pending',
+            pending2.includes(NL) && JSON.stringify(left(NL)) === '{"callPending":true,"call":2,"room":0}' && label(NL) === before416(NL)
+            && !pending2.includes(D) && JSON.stringify(left(D)) === '{"callPending":false,"call":0,"room":0}',
+            JSON.stringify({ NL: left(NL), D: left(D) }));
+        const grid = [[{ call: 1, room: 1 }, 'Name 1 voice + 1 room voice… — T'], [{ call: 3, room: 2 }, 'Name 3 voices + 2 room voices… — T'],
+            [{ call: 1, room: 0 }, 'Name 1 voice… — T'], [{ call: 0, room: 1 }, 'Name 1 room voice… — T'], [{ call: 0, room: 0 }, 'Name 0 voices… — T']];
+        const wrongWords = grid.map(([l, want]) => [want, trayMenu.voiceNamingLabel(l, 'T')]).filter(([want, got]) => want !== got);
+        check('F30 the wording, one and more of each: "1 voice", "3 voices", "1 room voice", "2 room voices"; nothing counted reads "Name 0 voices…" as before',
+            wrongWords.length === 0, JSON.stringify(wrongWords));
     }
     {
         // main.js's wiring: each function, as written there.
@@ -768,6 +818,14 @@ function run() {
         const reopen = bodyOf('reopenVoiceNaming');
         check('W4 reopenVoiceNaming: refused only with neither naming data nor room voices (hasVoicesToName)',
             reopen.includes('if (!hasVoicesToName(OUTDIR, stem)) {') && !reopen.includes('if (!readNamingData(OUTDIR, stem))'), reopen.slice(0, 200));
+        // SAA-416: the tray's item is labelled from voicesToName, and opens the
+        // window as before.
+        const tray = bodyOf('renderTray');
+        const naming = (/\} else if \(item === 'voice-naming'\) \{[\s\S]*?\n        \} else if/.exec(tray) || [''])[0];
+        check('W6 renderTray: each pending item is labelled trayMenu.voiceNamingLabel(voicesToName(OUTDIR, stem), stemRelativeTime(stem)) and opens reopenVoiceNaming(stem); the old call-only count is gone',
+            naming.includes('label: trayMenu.voiceNamingLabel(voicesToName(OUTDIR, stem), stemRelativeTime(stem)),')
+            && naming.includes('click: () => reopenVoiceNaming(stem),') && !/Name \$\{count\} voice/.test(main)
+            && /\bvoicesToName,[\s\S]{0,200}\} = require\('\.\/identity-answer\.js'\);/.test(main), naming.slice(0, 300));
     }
 
     // ---- G. "This is me" (R4) ---------------------------------------------

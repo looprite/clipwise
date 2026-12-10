@@ -28,7 +28,7 @@ const {
     writeAnswer, readAnswer, writeInviteeNames, writeCalendarPreview, writeVoiceDecision, readVoiceDecision, removeVoiceDecision,
     writeLaterMarker, readLaterMarker, deleteLaterMarker,
     recentPendingIdentityStems,
-    writeVoiceNamesAnswer, readNamingData, roomFacts, roomVoiceIndexes, hasVoicesToName, recentPendingVoiceNamingStems,
+    writeVoiceNamesAnswer, readNamingData, roomFacts, roomVoiceIndexes, hasVoicesToName, voicesToName, recentPendingVoiceNamingStems,
     readVoiceNamesAnswer, mostRecentNamedStem, mostRecentCaptureStem,
 } = require('./identity-answer.js');
 const { stopMessageFor, MIC_SPLIT_WAIT_MS, namingReady, roomVoicesForWindow, windowVoices } = require('./voice-naming-wait.js');
@@ -2134,10 +2134,11 @@ function renderTray() {
     // Recent meetings only.
     const pendingVoiceNaming = recentPendingVoiceNamingStems(OUTDIR);
     // "Fix speaker names…" (SAA-195): the most recent named call only, never
-    // a list of past ones. Independent of the pending block above — a call
-    // can only appear in one or the other, never both, since
-    // mostRecentNamedStem requires a saved voice-names answer and
-    // pendingVoiceNamingStems excludes any stem that has one.
+    // a list of past ones. Independent of the pending block above. A call can
+    // be in both: mostRecentNamedStem needs only a saved voice-names answer,
+    // and that answer settles the call side but not a room voice it has no
+    // entry for (voicesToName, SAA-416), so the call stays pending for its
+    // room voices.
     //
     // Shown only while that named call is also the most recent recording —
     // hidden once any newer capture exists. The item corrects one specific
@@ -2250,10 +2251,9 @@ function renderTray() {
             }
         } else if (item === 'voice-naming') {
             for (const stem of pendingVoiceNaming) {
-                const data = readNamingData(OUTDIR, stem);
-                const count = data && Array.isArray(data.voices) ? data.voices.length : 0;
+                // The call's voices and the room's still to name (SAA-416).
                 items.push({
-                    label: `Name ${count} voice${count === 1 ? '' : 's'}… — ${stemRelativeTime(stem)}`,
+                    label: trayMenu.voiceNamingLabel(voicesToName(OUTDIR, stem), stemRelativeTime(stem)),
                     click: () => reopenVoiceNaming(stem),
                 });
             }

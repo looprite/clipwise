@@ -290,16 +290,42 @@ function roomVoiceIndexes(dir, stem) {
         .map((v) => v.voiceIndex);
 }
 
-// Whether the room side of a call is settled: every room voice to name has an
-// entry in voice-names-<stem>.json, a name or null (left unnamed). The
-// one-guest rule (namingSettled) settles only the call side.
-function roomSettled(dir, stem) {
+// The room voices still to name: those with no entry in voice-names-<stem>.json,
+// a name or null (left unnamed). The one-guest rule (namingSettled) settles
+// only the call side.
+function roomVoicesUnanswered(dir, stem) {
     const room = roomVoiceIndexes(dir, stem);
-    if (room.length === 0) return true;
+    if (room.length === 0) return [];
     const answer = readVoiceNamesAnswer(dir, stem);
     const answered = new Set((answer && Array.isArray(answer.voices) ? answer.voices : [])
         .filter((v) => v && Number.isInteger(v.voiceIndex)).map((v) => v.voiceIndex));
-    return room.every((n) => answered.has(n));
+    return room.filter((n) => !answered.has(n));
+}
+
+// Whether the room side of a call is settled: every room voice to name has an
+// entry in voice-names-<stem>.json.
+function roomSettled(dir, stem) {
+    return roomVoicesUnanswered(dir, stem).length === 0;
+}
+
+// What a call still has to name (SAA-416), the one answer for the tray's list,
+// its item's label and Recent meetings:
+//   callPending  voices-<stem>.json is there and the call side is not settled
+//                (namingSettled: a voice-names answer, or one guest)
+//   call         the naming data's voices while callPending, else 0 (0 too
+//                when the file can't be read)
+//   room         the room voices with no entry in voice-names (roomSettled's rule)
+// A call is pending when callPending or room > 0. Before SAA-416 the tray's
+// item counted the naming data's voices whatever was left, so a call pending
+// for its room voices alone read "Name N voices…" with the call's count.
+function voicesToName(dir, stem) {
+    const callPending = fs.existsSync(path.join(dir, `voices-${stem}.json`)) && !namingSettled(dir, stem);
+    const data = callPending ? readNamingData(dir, stem) : null;
+    return {
+        callPending,
+        call: data && Array.isArray(data.voices) ? data.voices.length : 0,
+        room: roomVoicesUnanswered(dir, stem).length,
+    };
 }
 
 // A window may open for naming this call's voices ("Name N voices…"): its
@@ -345,8 +371,9 @@ function namingSettled(dir, stem) {
 // A capture has voices waiting to be named when the server produced naming
 // data for it and its naming is not settled (namingSettled), or when it has
 // room voices to name that aren't settled (roomSettled, SAA-405 P5 R2c), with
-// or without naming data. All of it is files on disk — main.js has no other
-// way to know any of it.
+// or without naming data: voicesToName, the same answer the tray's item and
+// Recent meetings read. All of it is files on disk — main.js has no other way
+// to know any of it.
 function pendingVoiceNamingStems(dir) {
     let files;
     try {
@@ -363,8 +390,8 @@ function pendingVoiceNamingStems(dir) {
     for (const stem of candidates) {
         if (files.includes(`trashed-${stem}.json`)) continue; // in the trash (SAA-154)
         // The call side: answered, or a one-guest call (SAA-255), settles it.
-        const callPending = files.includes(`voices-${stem}.json`) && !namingSettled(dir, stem);
-        if (!callPending && roomSettled(dir, stem)) continue;
+        const left = voicesToName(dir, stem);
+        if (!left.callPending && left.room === 0) continue;
         stems.push(stem);
     }
     stems.sort();
@@ -446,6 +473,7 @@ module.exports = {
     roomFacts,
     roomVoiceIndexes,
     roomSettled,
+    voicesToName,
     hasVoicesToName,
     namingSettled,
     pendingVoiceNamingStems,
