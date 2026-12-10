@@ -37,4 +37,19 @@ async function revokeRefreshToken(server, refreshToken, clientId) {
     }
 }
 
-module.exports = { REVOKE_PATH, revokeRefreshToken };
+// The confirmation before the tray's Sign out (SAA-419). Cancel is the default
+// and is the answer to Escape: nothing is revoked or removed unless Sign out
+// is chosen. Only the tray's Sign out asks; a refresh the server refuses
+// signs out without asking (signOutAfterRefresh).
+function signOutDialog() {
+    return {
+        type: 'warning',
+        message: 'Sign out of Clipwise?',
+        detail: "Recordings stay on this Mac and won't upload until you sign in again.",
+        buttons: ['Sign out', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+    };
+}
+
+module.exports = { REVOKE_PATH, revokeRefreshToken, signOutDialog };

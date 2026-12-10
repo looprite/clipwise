@@ -83,7 +83,7 @@ const setup = require('./setup.js');
 // The menu bar menu's order and its one status line (SAA-281). Pure.
 const trayMenu = require('./tray-menu.js');
 // The tray's Sign out revokes the refresh token on the server (SAA-198 step 5).
-const { revokeRefreshToken } = require('./capture-sign-out.js');
+const { revokeRefreshToken, signOutDialog } = require('./capture-sign-out.js');
 // The capture token's form post to the token endpoint, and one refresh.
 const { postCaptureTokenForm, refreshCaptureTokens } = require('./capture-refresh.js');
 // The sign-in's loopback listener (SAA-268).
@@ -3705,20 +3705,36 @@ function setCaptureTokens(tokens) {
     scheduleCaptureRefresh();
 }
 
-// At launch. No file is the ordinary signed-out state.
+// At launch. No file is the ordinary signed-out state, logged once so a launch
+// that starts signed out says so (SAA-419); nothing is logged when a token loads.
 function loadCaptureTokens() {
     try {
         captureTokens = JSON.parse(safeStorage.decryptString(fs.readFileSync(CAPTURE_TOKEN_PATH)));
         scheduleCaptureRefresh();
     } catch (err) {
-        if (err.code !== 'ENOENT') console.error(`[clipwise-recorder] capture token: could not read it: ${err.name}`);
+        if (err.code === 'ENOENT') console.error('[clipwise-recorder] capture token: none at launch (signed out)');
+        else console.error(`[clipwise-recorder] capture token: could not read it: ${err.name}`);
     }
 }
 
-// The tray's Sign out: the refresh token is revoked on the server first
-// (capture-sign-out.js), then the Mac's copy goes whatever the outcome, which is
-// logged as a word and a status, never the token (SAA-198 step 5).
+// The tray's Sign out: asked first (SAA-419; signOutDialog), and on Sign out
+// the refresh token is revoked on the server (capture-sign-out.js), then the
+// Mac's copy goes whatever the outcome, which is logged as a word and a status,
+// never the token (SAA-198 step 5). Cancel or Escape: nothing is revoked,
+// removed or logged. One dialog at a time: a second click while it is open
+// does nothing.
+let signOutConfirmOpen = false;
 async function signOutFromTray() {
+    if (signOutConfirmOpen) return;
+    signOutConfirmOpen = true;
+    let response;
+    try {
+        try { app.focus({ steal: true }); } catch {}
+        ({ response } = await dialog.showMessageBox(signOutDialog()));
+    } finally {
+        signOutConfirmOpen = false;
+    }
+    if (response !== 0) return;
     const held = captureTokens;
     if (held && held.refresh && held.server) {
         const outcome = await revokeRefreshToken(held.server, held.refresh, CAPTURE_CLIENT_ID);

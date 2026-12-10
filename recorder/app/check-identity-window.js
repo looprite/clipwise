@@ -112,6 +112,7 @@
 // wrapper away; the premise run (2026-11-01) showed the wrapper takes its own.
 
 const { spawn, spawnSync } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
@@ -750,6 +751,15 @@ const FIXTURES = [
     // SAA-348: Add and Remove in the team window, against the stub. Only the
     // team window opens (no identity switch). See teamChecks.
     { name: 'team', team: true, switchValue: null },
+    // SAA-419: the tray's Sign out asks first. Sign out (answer 0) revokes and
+    // signs out; Cancel (answer 1) and Escape (no answer: the dialog's cancelId)
+    // change nothing. The token is present in all three, so none logs the
+    // launch's no-token line. See signOutChecks.
+    { name: 'signOutYes', signOut: { answers: '0', expect: 'signed out' }, switchValue: null },
+    { name: 'signOutCancel', signOut: { answers: '1', expect: 'kept' }, switchValue: null },
+    { name: 'signOutEscape', signOut: { answers: '', expect: 'kept' }, switchValue: null },
+    // SAA-419: no token file at launch: the launch logs it once.
+    { name: 'noToken', noToken: true, switchValue: null },
 ];
 
 // SAA-348: what the stub answers the team window. Two members, both with no name
@@ -966,6 +976,56 @@ async function hardeningChecks(port, getLog, t) {
             && ['nodeIntegrationInWorker', 'nodeIntegrationInSubFrames', 'webviewTag'].every((k) => k in kv && kv[k] !== 'true');
         check(t(`${p.page}: Electron applied: ${m ? m[1].trim() : '(no line)'}`), applied);
     }
+}
+
+// SAA-419: the tray's Sign out, clicked by the wrapper and its dialog answered
+// by it; and the launch's line when there is no token file.
+const NO_TOKEN_LINE = '[clipwise-recorder] capture token: none at launch (signed out)';
+async function signOutChecks(fx, getLog, t, stub, dialogFile, tokenPath, sealedToken) {
+    const launched = await waitFor(() => /launched|capture server:/.test(getLog()), 30000);
+    check(t('the app launched'), !!launched, getLog().split('\n').slice(-5).join(' | '));
+    if (!launched) return;
+    const revokesBefore = stub.requests.filter((r) => r === 'POST /api/auth/oauth2/revoke').length;
+    await waitFor(() => /update: /.test(getLog()), 20000);
+    const noTokenLines = () => getLog().split('\n').filter((l) => l.includes(NO_TOKEN_LINE)).length;
+    if (fx.noToken) {
+        await pause(1500);
+        check(t(`no token file: "${NO_TOKEN_LINE}" is logged exactly once`), noTokenLines() === 1, `${noTokenLines()} lines`);
+        return;
+    }
+    const sha = (f) => (fs.existsSync(f) ? crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex') : null);
+    const tokenBefore = sha(sealedToken);
+    const clicked = await waitFor(() => getLog().includes('wrapper: clicked "Sign out"'), 20000);
+    check(t('positive control: the tray offered "Sign out" and the wrapper clicked it'), !!clicked,
+        getLog().split('\n').filter((l) => /wrapper: tray menu/.test(l)).slice(-2).join(' | '));
+    if (!clicked) return;
+    const dialogs = () => { try { return fs.readFileSync(dialogFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+    await waitFor(() => dialogs().length > 0, 10000);
+    await pause(3000);
+    const shown = dialogs();
+    const want = { message: 'Sign out of Clipwise?', detail: "Recordings stay on this Mac and won't upload until you sign in again.", buttons: ['Sign out', 'Cancel'], defaultId: 1, cancelId: 1 };
+    const d = shown[0] || {};
+    check(t('the confirmation is shown exactly once: "Sign out of Clipwise?", its detail, Sign out / Cancel, Cancel the default and Escape\'s answer'),
+        shown.length === 1 && JSON.stringify({ message: d.message, detail: d.detail, buttons: d.buttons, defaultId: d.defaultId, cancelId: d.cancelId }) === JSON.stringify(want),
+        JSON.stringify(shown));
+    const log = getLog();
+    const revokes = stub.requests.filter((r) => r === 'POST /api/auth/oauth2/revoke').length - revokesBefore;
+    const lines = log.split('\n').filter((l) => /capture token: (revoke on the server|signed out)/.test(l)).map((l) => l.replace(/^.*?\[clipwise-recorder\] /, ''));
+    const refreshes = log.split('\n').filter((l) => /capture token: refresh/.test(l));
+    console.log(`      ${fx.name}: token lines ${JSON.stringify(lines)}; revoke requests ${revokes}; refresh lines ${JSON.stringify(refreshes)}`);
+    const menus = log.split('\n').filter((l) => /wrapper: tray menu/.test(l));
+    const lastMenu = menus.length ? menus[menus.length - 1] : '';
+    if (fx.signOut.expect === 'signed out') {
+        check(t('Sign out: the server is asked to revoke once, then "revoke on the server: refused (404)" and "signed out (tray)" are logged, in that order'),
+            revokes === 1 && JSON.stringify(lines) === JSON.stringify(['capture token: revoke on the server: refused (404)', 'capture token: signed out (tray)']), JSON.stringify({ revokes, lines }));
+        check(t('Sign out: the token file is gone'), !fs.existsSync(tokenPath));
+        check(t('Sign out: the tray is built again without "Sign out"'), !!lastMenu && !lastMenu.includes('"Sign out"'), lastMenu);
+    } else {
+        check(t('kept: no revoke request, and no "revoke on the server" or "signed out" line'), revokes === 0 && lines.length === 0, JSON.stringify({ revokes, lines }));
+        check(t('kept: the token file is still there, byte for byte'), sha(tokenPath) === tokenBefore && tokenBefore !== null, `${sha(tokenPath)} vs ${tokenBefore}`);
+        check(t('kept: the tray still offers "Sign out"'), lastMenu.includes('"Sign out"'), lastMenu);
+    }
+    check(t(`control: with a token present, "${NO_TOKEN_LINE}" is not logged`), noTokenLines() === 0, `${noTokenLines()} lines`);
 }
 
 // --- SAA-348: Add and Remove in the team window ------------------------------------
@@ -1209,6 +1269,29 @@ if (process.env.CHECK_MODE === 'encrypt') {
       return { response: answers.length ? answers.shift() : (o.cancelId ?? 0), checkboxChecked: false };
     };
   }
+  // SAA-419: the tray's menu can't be clicked over the DevTools protocol either.
+  // With CHECK_TRAY_CLICK set, each tray menu the app builds (the one with
+  // "Quit…" at its top level) is logged by its labels, and the first holding
+  // that label has it clicked once, CHECK_TRAY_CLICK_DELAY_MS after it is
+  // built. main.js itself is unchanged.
+  if (process.env.CHECK_TRAY_CLICK) {
+    const { Menu } = require('electron');
+    const build = Menu.buildFromTemplate.bind(Menu);
+    const want = process.env.CHECK_TRAY_CLICK;
+    let clicked = false;
+    Menu.buildFromTemplate = (items) => {
+      const top = Array.isArray(items) ? items.filter((i) => i && typeof i.label === 'string') : [];
+      if (top.some((i) => i.label === 'Quit…')) {
+        console.error('wrapper: tray menu ' + JSON.stringify(top.map((i) => i.label)));
+        const item = top.find((i) => i.label === want && typeof i.click === 'function');
+        if (item && !clicked) {
+          clicked = true;
+          setTimeout(() => { console.error('wrapper: clicked ' + JSON.stringify(want)); item.click(); }, Number(process.env.CHECK_TRAY_CLICK_DELAY_MS || 3000));
+        }
+      }
+      return build(items);
+    };
+  }
   require(${JSON.stringify(MAIN_JS)});
 }
 `);
@@ -1261,7 +1344,7 @@ async function runFixture(fx, n, ctx) {
     const outdir = path.join(support, 'recordings');
     fs.mkdirSync(outdir, { recursive: true });
     fs.writeFileSync(path.join(support, 'capture-server.json'), JSON.stringify({ url: ctx.stub.url }) + '\n');
-    fs.copyFileSync(ctx.tokenFile, path.join(support, 'capture-token.bin'));
+    if (!fx.noToken) fs.copyFileSync(ctx.tokenFile, path.join(support, 'capture-token.bin'));
     if (fx.cachedSelf) fs.writeFileSync(path.join(support, 'identity-self.json'), JSON.stringify({ name: fx.cachedSelf, set_at: new Date().toISOString() }) + '\n');
     writeCapture(outdir, n, fx.triggerApp !== undefined ? { triggerApp: fx.triggerApp } : {});
     const pipelinePath = path.join(outdir, `pipeline-${STEM}.json`);
@@ -1349,6 +1432,12 @@ async function runFixture(fx, n, ctx) {
                 env.CHECK_DIALOG_FILE = path.join(root, 'dialogs.jsonl');
                 env.CHECK_DIALOG_ANSWERS = '0,1,1';
             }
+            delete env.CHECK_TRAY_CLICK;
+            if (fx.signOut) {
+                env.CHECK_DIALOG_FILE = path.join(root, 'dialogs.jsonl');
+                env.CHECK_DIALOG_ANSWERS = fx.signOut.answers;
+                env.CHECK_TRAY_CLICK = 'Sign out';
+            }
             const value = fx.switchValue !== undefined ? fx.switchValue : fx.open ? `${STEM}:${fx.open}` : STEM;
             if (value !== null) env[SWITCH] = value;
             // The stop prompt's wait (SAA-260 step 5): main.js's check-only cap,
@@ -1379,6 +1468,10 @@ async function runFixture(fx, n, ctx) {
     try {
         if (fx.team) {
             await teamChecks(port, () => log, t, ctx.stub.state, path.join(root, 'dialogs.jsonl'));
+            return;
+        }
+        if (fx.signOut || fx.noToken) {
+            await signOutChecks(fx, () => log, t, ctx.stub.state, path.join(root, 'dialogs.jsonl'), path.join(support, 'capture-token.bin'), ctx.tokenFile);
             return;
         }
         // SAA-260 step 5: the naming decision at stop.

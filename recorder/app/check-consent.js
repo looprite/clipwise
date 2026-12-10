@@ -644,6 +644,28 @@ const CASES = [
             && /label: 'Sign out', click: signOutFromTray \}/.test(SRC)
             && revoke >= 0 && local > revoke
             && SRC.includes('setup.trayAccountItems({ setupCompleted: setupCompleted(), ...setupStatus() })'); }],
+    // SAA-419: the tray's Sign out asks first, and only it does.
+    ['tray: Sign out asks first (SAA-419): the dialog, then "if (response !== 0) return;", then the revoke; one dialog at a time', () => {
+        const body = fnBody('signOutFromTray');
+        const ask = body.indexOf('({ response } = await dialog.showMessageBox(signOutDialog()));');
+        const stop = body.indexOf('if (response !== 0) return;');
+        const revoke = body.indexOf('await revokeRefreshToken(held.server, held.refresh, CAPTURE_CLIENT_ID)');
+        return ask >= 0 && stop > ask && revoke > stop
+            && /if \(signOutConfirmOpen\) return;\s*signOutConfirmOpen = true;/.test(body)
+            && /finally \{\s*signOutConfirmOpen = false;\s*\}/.test(body)
+            && SRC.includes("const { revokeRefreshToken, signOutDialog } = require('./capture-sign-out.js');"); }],
+    ['tray: the Sign out dialog (SAA-419) reads "Sign out of Clipwise?" with its detail, Sign out / Cancel, Cancel the default and the answer to Escape', () => {
+        const d = require('./capture-sign-out.js').signOutDialog();
+        return JSON.stringify(d) === JSON.stringify({ type: 'warning', message: 'Sign out of Clipwise?',
+            detail: "Recordings stay on this Mac and won't upload until you sign in again.", buttons: ['Sign out', 'Cancel'], defaultId: 1, cancelId: 1 }); }],
+    ['tray: only the tray\'s Sign out asks (SAA-419): signOutDialog is called once in main.js, and not by signOutAfterRefresh or signOutOfCaptureServer', () =>
+        (SRC.match(/signOutDialog\(\)/g) || []).length === 1
+        && !fnBody('signOutAfterRefresh').includes('showMessageBox') && !fnBody('signOutOfCaptureServer').includes('showMessageBox')],
+    ['launch: no token file logs "capture token: none at launch (signed out)", and a token that loads logs nothing (SAA-419)', () => {
+        const body = fnBody('loadCaptureTokens');
+        return /if \(err\.code === 'ENOENT'\) console\.error\('\[clipwise-recorder\] capture token: none at launch \(signed out\)'\);\s*else console\.error\(`\[clipwise-recorder\] capture token: could not read it: \$\{err\.name\}`\);/.test(body)
+            && /captureTokens = JSON\.parse\(safeStorage\.decryptString\(fs\.readFileSync\(CAPTURE_TOKEN_PATH\)\)\);\s*scheduleCaptureRefresh\(\);\s*\} catch/.test(body)
+            && (SRC.match(/loadCaptureTokens\(\);/g) || []).length === 1; }],
     ['build-app.sh copies capture-sign-out.js into the bundle (main.js requires it)', () =>
         /cp "\$APP_SRC\/capture-sign-out\.js" "\$C\/Resources\/app\/capture-sign-out\.js"/.test(BUILD)
         && SRC.includes("require('./capture-sign-out.js')")],
